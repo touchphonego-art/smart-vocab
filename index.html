@@ -203,6 +203,32 @@
           <div id="dictation-progress-bar" class="bg-gradient-to-r from-blue-500 to-indigo-600 h-full transition-all duration-300" style="width: 5%"></div>
         </div>
 
+        <!-- Quick Word Selector / Jump Bar -->
+        <div class="relative flex items-center gap-2">
+          <div class="relative flex-1">
+            <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input type="text" id="dictation-search-jump" oninput="onDictationSearchInput(this.value)" onfocus="showDictationDropdown()" onkeydown="onDictationSearchKeydown(event)"
+                   placeholder="🔍 เลือกคำศัพท์: พิมพ์ลำดับข้อ (เช่น 25, #50) หรือพิมพ์คำศัพท์ (เช่น cat)..."
+                   class="w-full pl-10 pr-9 py-2 bg-slate-50 border border-slate-200 hover:border-blue-400 focus:border-blue-500 rounded-xl text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-100 transition text-slate-700" />
+            <button id="dictation-search-clear" onclick="clearDictationSearch()" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+            
+            <!-- Dropdown Results Popup -->
+            <div id="dictation-jump-dropdown" class="hidden absolute left-0 right-0 top-full mt-1.5 max-h-60 overflow-y-auto bg-white rounded-2xl border border-slate-200 shadow-xl z-30 divide-y divide-slate-100">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+
+          <!-- Quick Navigation: Previous & Next Word buttons -->
+          <button onclick="prevDictationWord()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1 transition shadow-xs" title="ข้ามไปคำก่อนหน้า">
+            <i data-lucide="chevron-left" class="w-4 h-4"></i> <span class="hidden sm:inline">ก่อนหน้า</span>
+          </button>
+          <button onclick="skipNextDictationWord()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1 transition shadow-xs" title="ข้ามไปคำถัดไป">
+            <span class="hidden sm:inline">ถัดไป</span> <i data-lucide="chevron-right" class="w-4 h-4"></i>
+          </button>
+        </div>
+
         <!-- Audio & Clue Banner -->
         <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 p-4 bg-gradient-to-r from-blue-50/80 via-indigo-50/60 to-purple-50/50 rounded-2xl border border-blue-100/70">
           <div class="flex items-center gap-3.5">
@@ -994,6 +1020,12 @@
       CanvasManager.init();
       initCategories();
       lucide.createIcons();
+
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('#dictation-search-jump') && !e.target.closest('#dictation-jump-dropdown')) {
+          hideDictationDropdown();
+        }
+      });
     });
 
     function initCategories() {
@@ -1147,6 +1179,136 @@
     function speakCurrentDictation() {
       if (!currentDictationWord) return;
       speakText(currentDictationWord.word, currentCategory.lang);
+    }
+
+    // --- Dictation Word Search & Jump ---
+    function showDictationDropdown() {
+      const query = (document.getElementById('dictation-search-jump')?.value || '').trim();
+      onDictationSearchInput(query);
+    }
+
+    function hideDictationDropdown() {
+      const dropdown = document.getElementById('dictation-jump-dropdown');
+      if (dropdown) dropdown.classList.add('hidden');
+    }
+
+    function clearDictationSearch() {
+      const input = document.getElementById('dictation-search-jump');
+      if (input) {
+        input.value = '';
+        document.getElementById('dictation-search-clear')?.classList.add('hidden');
+        hideDictationDropdown();
+      }
+    }
+
+    function onDictationSearchInput(val) {
+      const dropdown = document.getElementById('dictation-jump-dropdown');
+      const clearBtn = document.getElementById('dictation-search-clear');
+      if (!dropdown) return;
+
+      const raw = (val || '').trim();
+      if (clearBtn) clearBtn.classList.toggle('hidden', !raw);
+
+      const query = raw.toLowerCase();
+      const cleanNum = raw.replace(/[^0-9]/g, '');
+      const isPureNumber = /^[#№\s]*(?:no\.?|ลำดับที่?|ข้อที่?)?\s*(\d+)\s*$/i.test(raw);
+
+      // Search through activeWords with their indices
+      let matches = activeWords.map((w, idx) => ({ word: w, originalIndex: idx }));
+
+      if (query) {
+        matches = matches.filter(({ word, originalIndex }) => {
+          const idStr = String(word.id !== undefined ? word.id : originalIndex + 1);
+          const orderStr = String(originalIndex + 1);
+
+          if (isPureNumber && cleanNum) {
+            return idStr === cleanNum || orderStr === cleanNum || idStr.startsWith(cleanNum);
+          }
+
+          return (cleanNum && (idStr === cleanNum || orderStr === cleanNum)) ||
+                 idStr.includes(query) ||
+                 word.word.toLowerCase().includes(query) ||
+                 (word.pronunciation && word.pronunciation.includes(query)) ||
+                 word.meaning.toLowerCase().includes(query);
+        });
+
+        if (isPureNumber && cleanNum) {
+          matches.sort((a, b) => {
+            const aId = String(a.word.id);
+            const bId = String(b.word.id);
+            if (aId === cleanNum && bId !== cleanNum) return -1;
+            if (aId !== cleanNum && bId === cleanNum) return 1;
+            return (a.word.id || 0) - (b.word.id || 0);
+          });
+        }
+      }
+
+      dropdown.innerHTML = '';
+
+      if (matches.length === 0) {
+        dropdown.innerHTML = '<div class="p-4 text-center text-xs text-slate-400">ไม่พบคำศัพท์ที่ตรงกัน</div>';
+        dropdown.classList.remove('hidden');
+        return;
+      }
+
+      matches.slice(0, 30).forEach(({ word, originalIndex }) => {
+        const item = document.createElement('div');
+        const displayNo = word.id !== undefined ? word.id : originalIndex + 1;
+        const isCurrent = originalIndex === dictationIndex;
+        item.className = `p-3 px-4 hover:bg-blue-50 cursor-pointer flex items-center justify-between text-xs sm:text-sm transition ${isCurrent ? 'bg-blue-50/80 font-bold text-blue-700' : 'text-slate-700'}`;
+        item.innerHTML = `
+          <div class="flex items-center gap-2.5">
+            <span class="px-2 py-0.5 rounded-md ${isCurrent ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'} font-bold text-xs">#${displayNo}</span>
+            <span class="font-bold text-slate-900">${word.word}</span>
+            <span class="text-indigo-600 text-xs font-normal">${word.pronunciation ? '[' + word.pronunciation + ']' : ''}</span>
+          </div>
+          <div class="text-slate-500 text-xs truncate max-w-[150px] sm:max-w-[220px]">
+            ${word.meaning}
+          </div>
+        `;
+        item.onmousedown = () => jumpToDictationWord(originalIndex);
+        dropdown.appendChild(item);
+      });
+
+      dropdown.classList.remove('hidden');
+    }
+
+    function jumpToDictationWord(idx) {
+      if (idx < 0 || idx >= activeWords.length) return;
+      dictationIndex = idx;
+      hideDictationDropdown();
+      const input = document.getElementById('dictation-search-jump');
+      if (input) input.value = '';
+      document.getElementById('dictation-search-clear')?.classList.add('hidden');
+      loadDictationQuestion();
+      AudioEngine.click();
+    }
+
+    function prevDictationWord() {
+      if (dictationIndex > 0) {
+        dictationIndex--;
+        loadDictationQuestion();
+        AudioEngine.click();
+      }
+    }
+
+    function skipNextDictationWord() {
+      if (dictationIndex < activeWords.length - 1) {
+        dictationIndex++;
+        loadDictationQuestion();
+        AudioEngine.click();
+      }
+    }
+
+    function onDictationSearchKeydown(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const dropdown = document.getElementById('dictation-jump-dropdown');
+        const firstItem = dropdown?.querySelector('div[class*="cursor-pointer"]');
+        if (firstItem) {
+          firstItem.dispatchEvent(new MouseEvent('mousedown'));
+        }
+      }
     }
 
     function showDictationHint() {
