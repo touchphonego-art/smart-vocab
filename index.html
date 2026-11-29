@@ -500,7 +500,7 @@
         <div class="flex flex-col sm:flex-row gap-3 items-center justify-between">
           <div class="relative w-full sm:w-80">
             <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
-            <input type="text" id="vocab-search-input" oninput="filterVocabTable()" placeholder="ค้นหาคำศัพท์ คำอ่าน หรือคำแปล..."
+            <input type="text" id="vocab-search-input" oninput="filterVocabTable()" placeholder="ค้นหาคำศัพท์, คำอ่าน, คำแปล หรือลำดับที่ (เช่น 1, 25, #100)..."
                    class="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition" />
           </div>
           <div class="text-xs text-slate-500 font-medium">
@@ -1520,20 +1520,52 @@
       const tbody = document.getElementById('vocab-table-body');
       tbody.innerHTML = '';
 
-      const query = (document.getElementById('vocab-search-input')?.value || '').toLowerCase().trim();
-      const filtered = activeWords.filter(w => {
-        return w.word.toLowerCase().includes(query) ||
+      const rawQuery = (document.getElementById('vocab-search-input')?.value || '').trim();
+      const query = rawQuery.toLowerCase();
+      const cleanNum = rawQuery.replace(/[^0-9]/g, '');
+      const isPureNumber = /^[#№\s]*(?:no\.?|ลำดับที่?|ข้อที่?)?\s*(\d+)\s*$/i.test(rawQuery);
+
+      const filtered = activeWords.filter((w, idx) => {
+        if (!query) return true;
+
+        const wordId = String(w.id !== undefined ? w.id : idx + 1);
+        const orderNum = String(idx + 1);
+
+        // If user specifically typed an order/number
+        if (isPureNumber && cleanNum) {
+          if (wordId === cleanNum || orderNum === cleanNum || wordId.startsWith(cleanNum)) {
+            return true;
+          }
+        }
+
+        return (cleanNum && (wordId === cleanNum || orderNum === cleanNum)) ||
+               wordId.includes(query) ||
+               w.word.toLowerCase().includes(query) ||
                (w.pronunciation && w.pronunciation.includes(query)) ||
-               w.meaning.includes(query);
+               w.meaning.toLowerCase().includes(query);
       });
+
+      // If user searched for a number, prioritize exact number match at the very top
+      if (isPureNumber && cleanNum) {
+        filtered.sort((a, b) => {
+          const aId = String(a.id);
+          const bId = String(b.id);
+          if (aId === cleanNum && bId !== cleanNum) return -1;
+          if (aId !== cleanNum && bId === cleanNum) return 1;
+          return (a.id || 0) - (b.id || 0);
+        });
+      }
 
       document.getElementById('table-count-label').textContent = filtered.length;
 
       filtered.forEach((item, idx) => {
         const tr = document.createElement('tr');
         tr.className = 'hover:bg-blue-50/40 transition';
+        const displayNo = item.id !== undefined ? item.id : idx + 1;
         tr.innerHTML = `
-          <td class="py-3 px-4 text-center font-semibold text-slate-400 text-xs">${idx + 1}</td>
+          <td class="py-3 px-4 text-center font-bold text-slate-500 text-xs">
+            <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold">#${displayNo}</span>
+          </td>
           <td class="py-3 px-4 font-bold text-slate-800 text-base">${item.word}</td>
           <td class="py-3 px-4 text-indigo-600 font-medium">${item.pronunciation ? '[' + item.pronunciation + ']' : '-'}</td>
           <td class="py-3 px-4 text-slate-600 font-medium">${item.meaning}</td>
