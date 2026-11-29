@@ -1,0 +1,1557 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>SmartVocab - คลังคำศัพท์ & เขียนตามคำบอกรองรับปากกา Stylus (TH & EN)</title>
+  <!-- Google Fonts: Prompt -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet">
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Canvas Confetti -->
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Prompt', 'sans-serif'],
+          },
+          colors: {
+            brand: {
+              50: '#f0f7ff',
+              100: '#e0effe',
+              200: '#bae0fd',
+              500: '#3b82f6',
+              600: '#2563eb',
+              700: '#1d4ed8',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* 3D Flip Card Effect */
+    .perspective-1000 {
+      perspective: 1000px;
+    }
+    .transform-style-3d {
+      transform-style: preserve-3d;
+    }
+    .backface-hidden {
+      backface-visibility: hidden;
+    }
+    .rotate-y-180 {
+      transform: rotateY(180deg);
+    }
+    /* Touch & Pen Optimization */
+    .canvas-container {
+      touch-action: none;
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    #handwriting-canvas {
+      touch-action: none;
+      cursor: crosshair;
+    }
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+  </style>
+</head>
+<body class="bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50 min-h-screen text-slate-800 flex flex-col font-sans selection:bg-blue-200">
+
+  <!-- Header -->
+  <header class="bg-white/95 backdrop-blur-md border-b border-slate-200 sticky top-0 z-40 shadow-sm">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 text-white flex items-center justify-center shadow-lg shadow-blue-500/30">
+          <i data-lucide="sparkles" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <h1 class="text-xl font-bold bg-gradient-to-r from-blue-700 to-indigo-600 bg-clip-text text-transparent flex items-center gap-2">
+            SmartVocab
+            <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 border border-blue-200">TH & EN</span>
+            <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 flex items-center gap-1">
+              <i data-lucide="pen-tool" class="w-3 h-3"></i> รองรับปากกา Stylus
+            </span>
+          </h1>
+          <p class="text-xs text-slate-500">คลังคำศัพท์ & เขียนตามคำบอกด้วยปากกาและเสียงอ่าน</p>
+        </div>
+      </div>
+
+      <!-- Controls & Quick Settings -->
+      <div class="flex items-center gap-2">
+        <!-- Speech Speed Toggle -->
+        <button id="speed-btn" onclick="toggleSpeechSpeed()" class="px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1.5 transition">
+          <i data-lucide="gauge" class="w-3.5 h-3.5 text-blue-600"></i>
+          ความเร็ว: <span id="speed-label" class="font-bold text-blue-600">1.0x</span>
+        </button>
+
+        <!-- Auto Speech Toggle -->
+        <button id="auto-speak-btn" onclick="toggleAutoSpeak()" class="px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 bg-blue-50 text-blue-700 flex items-center gap-1.5 transition">
+          <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
+          เสียงอัตโนมัติ: <span id="auto-speak-label" class="font-bold">เปิด</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="max-w-6xl w-full mx-auto px-4 py-5 flex-1 flex flex-col gap-5">
+
+    <!-- Category & Range Selection Bar -->
+    <section class="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80 flex flex-col md:flex-row gap-4 items-stretch md:items-center justify-between">
+      <!-- Category Selector -->
+      <div class="flex-1">
+        <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">
+          <i data-lucide="book-open" class="inline w-3.5 h-3.5 mr-1 text-blue-600"></i> หมวดหมู่คำศัพท์
+        </label>
+        <select id="category-select" onchange="onCategoryChange()" class="w-full bg-slate-50 border border-slate-200 text-slate-800 text-sm rounded-2xl px-3.5 py-2.5 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none transition">
+          <!-- Populated by JS -->
+        </select>
+      </div>
+
+      <!-- Range / Sub-set Selector -->
+      <div class="w-full md:w-64">
+        <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">
+          <i data-lucide="layers" class="inline w-3.5 h-3.5 mr-1 text-indigo-600"></i> ชุดคำศัพท์ย่อย
+        </label>
+        <select id="range-select" onchange="onRangeChange()" class="w-full bg-slate-50 border border-slate-200 text-slate-800 text-sm rounded-2xl px-3.5 py-2.5 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none transition">
+          <!-- Populated by JS -->
+        </select>
+      </div>
+
+      <!-- Word Count Badge -->
+      <div class="flex items-center justify-between md:justify-end gap-2 self-center pt-1 md:pt-5">
+        <span id="vocab-stat-badge" class="px-4 py-2 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200/60 rounded-2xl text-xs font-semibold text-blue-800 flex items-center gap-1.5">
+          <i data-lucide="hash" class="w-3.5 h-3.5 text-blue-600"></i>
+          คำศัพท์: <span id="current-count-num">0</span> คำ
+        </span>
+      </div>
+    </section>
+
+    <!-- Learning Modes Navigation Tabs -->
+    <nav class="flex overflow-x-auto no-scrollbar gap-2 p-1.5 bg-white/70 backdrop-blur-md rounded-2xl border border-slate-200/80 shadow-xs">
+      <button onclick="switchTab('dictation')" id="tab-dictation" class="mode-tab flex-1 min-w-[150px] py-2.5 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition duration-200 bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20">
+        <i data-lucide="pen-tool" class="w-4 h-4"></i> เขียนตามคำบอก (ปากกา/พิมพ์)
+      </button>
+      <button onclick="switchTab('flashcards')" id="tab-flashcards" class="mode-tab flex-1 min-w-[130px] py-2.5 px-4 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition duration-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100">
+        <i data-lucide="layers" class="w-4 h-4"></i> บัตรคำ (Flashcard)
+      </button>
+      <button onclick="switchTab('quiz')" id="tab-quiz" class="mode-tab flex-1 min-w-[130px] py-2.5 px-4 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition duration-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100">
+        <i data-lucide="check-circle-2" class="w-4 h-4"></i> แบบทดสอบ 4 ชอยส์
+      </button>
+      <button onclick="switchTab('matching')" id="tab-matching" class="mode-tab flex-1 min-w-[130px] py-2.5 px-4 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition duration-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100">
+        <i data-lucide="puzzle" class="w-4 h-4"></i> จับคู่คำศัพท์
+      </button>
+      <button onclick="switchTab('list')" id="tab-list" class="mode-tab flex-1 min-w-[130px] py-2.5 px-4 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition duration-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100">
+        <i data-lucide="list" class="w-4 h-4"></i> ตารางคำศัพท์ทั้งหมด
+      </button>
+    </nav>
+
+    <!-- CONTENT AREAS -->
+
+    <!-- MODE 1: เขียนตามคำบอก (Dictation) รองรับทั้งปากกา Stylus และแป้นพิมพ์ -->
+    <section id="content-dictation" class="mode-content flex flex-col items-center flex-1">
+      <div class="max-w-3xl w-full bg-white rounded-3xl p-5 sm:p-7 shadow-sm border border-slate-200/80 flex flex-col gap-5 relative overflow-hidden">
+        
+        <!-- Header & Progress -->
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-sm">
+              <i data-lucide="headphones" class="w-4 h-4"></i>
+            </span>
+            <span class="text-sm font-bold text-slate-700">เขียนตามคำบอก</span>
+          </div>
+
+          <!-- Input Mode Switcher: Pen Canvas vs Keyboard -->
+          <div class="flex items-center bg-slate-100 p-1 rounded-xl">
+            <button id="mode-pen-btn" onclick="setInputMode('pen')" class="px-3 py-1 text-xs font-bold rounded-lg transition bg-white text-blue-700 shadow-xs flex items-center gap-1.5">
+              <i data-lucide="pen-tool" class="w-3.5 h-3.5"></i> ใช้ปากกาเขียน
+            </button>
+            <button id="mode-keyboard-btn" onclick="setInputMode('keyboard')" class="px-3 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 rounded-lg transition flex items-center gap-1.5">
+              <i data-lucide="keyboard" class="w-3.5 h-3.5"></i> พิมพ์คำตอบ
+            </button>
+          </div>
+
+          <div class="text-xs font-semibold px-3 py-1 bg-slate-100 text-slate-600 rounded-full">
+            ข้อที่ <span id="dictation-index" class="text-blue-600 font-bold">1</span> / <span id="dictation-total">20</span>
+          </div>
+        </div>
+
+        <!-- Progress Bar -->
+        <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+          <div id="dictation-progress-bar" class="bg-gradient-to-r from-blue-500 to-indigo-600 h-full transition-all duration-300" style="width: 5%"></div>
+        </div>
+
+        <!-- Audio & Clue Banner -->
+        <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 p-4 bg-gradient-to-r from-blue-50/80 via-indigo-50/60 to-purple-50/50 rounded-2xl border border-blue-100/70">
+          <div class="flex items-center gap-3.5">
+            <button id="dictation-speak-btn" onclick="speakCurrentDictation()" class="group relative w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-blue-500/30 hover:scale-105 active:scale-95 transition-all flex-shrink-0" title="กดฟังเสียง">
+              <i data-lucide="volume-2" class="w-7 h-7 group-hover:animate-pulse"></i>
+            </button>
+            <div>
+              <span class="text-xs text-slate-400 block font-medium">ความหมายคำศัพท์:</span>
+              <span id="dictation-hint-meaning" class="text-base sm:text-lg font-bold text-slate-800">-</span>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 self-center sm:self-auto ml-auto">
+            <button type="button" onclick="showDictationHint()" class="px-3 py-2 text-xs font-semibold text-amber-800 bg-amber-100/70 hover:bg-amber-200/70 rounded-xl transition flex items-center gap-1.5" title="ขอตัวช่วยคำอ่าน">
+              💡 ตัวช่วย
+            </button>
+            <div id="dictation-extra-hint" class="hidden text-xs text-amber-800 bg-amber-50 px-3 py-1.5 rounded-xl border border-amber-200">
+              <!-- Hint text -->
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW A: PEN / STYLUS HANDWRITING CANVAS -->
+        <div id="pen-input-container" class="flex flex-col gap-3 canvas-container">
+          
+          <!-- Pen Toolbar -->
+          <div class="flex flex-wrap items-center justify-between gap-2 p-2 bg-slate-50 border border-slate-200/80 rounded-2xl">
+            <!-- Colors & Tools -->
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs font-semibold text-slate-400 mr-1 hidden sm:inline">หมึก:</span>
+              <button onclick="setPenColor('#1e293b')" class="pen-color-btn w-7 h-7 rounded-full bg-slate-900 border-2 border-white ring-2 ring-slate-900 transition" title="สีดำ"></button>
+              <button onclick="setPenColor('#2563eb')" class="pen-color-btn w-7 h-7 rounded-full bg-blue-600 border-2 border-white ring-2 ring-transparent transition" title="สีน้ำเงิน"></button>
+              <button onclick="setPenColor('#dc2626')" class="pen-color-btn w-7 h-7 rounded-full bg-rose-600 border-2 border-white ring-2 ring-transparent transition" title="สีแดง"></button>
+              <button onclick="setPenColor('#16a34a')" class="pen-color-btn w-7 h-7 rounded-full bg-emerald-600 border-2 border-white ring-2 ring-transparent transition" title="สีเขียว"></button>
+              
+              <div class="h-5 w-px bg-slate-200 mx-1"></div>
+
+              <!-- Pen Width -->
+              <span class="text-xs font-semibold text-slate-400 mr-1 hidden sm:inline">ขนาด:</span>
+              <button onclick="setPenSize(2)" class="pen-size-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-slate-200 text-slate-600">บาง</button>
+              <button onclick="setPenSize(4)" class="pen-size-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-blue-50 border border-blue-300 text-blue-700">กลาง</button>
+              <button onclick="setPenSize(7)" class="pen-size-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-slate-200 text-slate-600">หนา</button>
+            </div>
+
+            <!-- Actions: Eraser, Ghost Overlay, Undo, Clear -->
+            <div class="flex items-center gap-1.5">
+              <button id="eraser-btn" onclick="toggleEraser()" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 flex items-center gap-1 transition">
+                <i data-lucide="eraser" class="w-3.5 h-3.5"></i> ยางลบ
+              </button>
+
+              <button id="overlay-guide-btn" onclick="toggleGhostGuide()" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center gap-1 transition" title="เปิด/ปิดเส้นประตัวอักษรเฉลยทาบลงบนกระดาน">
+                <i data-lucide="eye" class="w-3.5 h-3.5"></i> <span id="overlay-guide-text">ทาบรอยประเฉลย</span>
+              </button>
+
+              <button onclick="undoStroke()" class="p-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition" title="ย้อนกลับ (Undo)">
+                <i data-lucide="undo-2" class="w-4 h-4"></i>
+              </button>
+
+              <button onclick="clearCanvas()" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center gap-1 transition" title="ล้างกระดาน">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> ล้าง
+              </button>
+            </div>
+          </div>
+
+          <!-- Drawing Canvas Container -->
+          <div class="relative w-full h-64 sm:h-72 rounded-2xl border-2 border-slate-300 overflow-hidden bg-white shadow-inner">
+            <canvas id="handwriting-canvas" class="w-full h-full block"></canvas>
+
+            <!-- Guide hint overlay watermark -->
+            <div id="canvas-guide-watermark" class="absolute bottom-2 right-3 pointer-events-none text-[11px] text-slate-300 font-medium select-none flex items-center gap-1">
+              <i data-lucide="pen-tool" class="w-3 h-3"></i> รองรับปากกา Stylus / นิ้ว / เมาส์ (ความไวตามแรงกด)
+            </div>
+          </div>
+
+          <!-- Check & Self-Evaluation Controls for Pen Mode -->
+          <div class="flex flex-col sm:flex-row gap-2 mt-1">
+            <button type="button" id="pen-reveal-btn" onclick="revealPenAnswer()" class="flex-1 py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-sm shadow-md shadow-blue-500/20 hover:from-blue-700 hover:to-indigo-700 active:scale-[0.99] transition flex items-center justify-center gap-2">
+              <i data-lucide="check-circle" class="w-4 h-4"></i> แสดงคำเฉลยเพื่อตรวจลายมือ
+            </button>
+            
+            <div id="pen-self-grade-box" class="hidden flex-1 flex gap-2">
+              <button onclick="gradePenAnswer(true)" class="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl text-sm shadow-md shadow-emerald-600/20 flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="check" class="w-4 h-4"></i> เขียนถูกต้อง (+1)
+              </button>
+              <button onclick="gradePenAnswer(false)" class="flex-1 py-3 px-4 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-2xl text-sm flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="rotate-ccw" class="w-4 h-4"></i> เขียนผิด / ฝึกใหม่
+              </button>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- VIEW B: KEYBOARD INPUT (โหมดพิมพ์) -->
+        <div id="keyboard-input-container" class="hidden flex-col gap-3">
+          <form id="dictation-form" onsubmit="submitDictation(event)" class="flex flex-col gap-3">
+            <div class="relative">
+              <input type="text" id="dictation-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                     placeholder="พิมพ์คำศัพท์ที่ได้ยิน..." 
+                     class="w-full text-center text-xl sm:text-2xl font-bold tracking-wide px-4 py-4 rounded-2xl border-2 border-slate-300 focus:border-blue-500 focus:ring-4 focus:ring-blue-100 focus:outline-none transition placeholder:text-slate-300 text-slate-800" />
+            </div>
+
+            <div class="flex gap-3">
+              <button type="submit" id="dictation-submit-btn" class="flex-1 py-3.5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-2xl font-bold text-base shadow-lg shadow-blue-500/25 hover:from-blue-700 hover:to-indigo-700 active:scale-[0.98] transition">
+                ตรวจคำตอบ (Enter)
+              </button>
+              <button type="button" id="dictation-next-btn" onclick="nextDictationWord()" class="hidden px-6 py-3.5 bg-slate-800 text-white rounded-2xl font-bold text-base hover:bg-slate-900 active:scale-[0.98] transition">
+                คำต่อไป →
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Feedback Alert -->
+        <div id="dictation-feedback" class="hidden p-4 rounded-2xl text-center text-sm font-semibold transition"></div>
+
+        <!-- Footer Stats -->
+        <div class="pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-medium text-slate-500">
+          <div class="flex items-center gap-3">
+            <span class="flex items-center gap-1 text-emerald-600">
+              <i data-lucide="check" class="w-4 h-4"></i> ถูก: <b id="dictation-correct-count">0</b>
+            </span>
+            <span class="flex items-center gap-1 text-rose-600">
+              <i data-lucide="x" class="w-4 h-4"></i> ผิด: <b id="dictation-wrong-count">0</b>
+            </span>
+          </div>
+          <button onclick="resetDictation()" class="text-slate-400 hover:text-slate-600 flex items-center gap-1">
+            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i> เริ่มต้นใหม่
+          </button>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- MODE 2: บัตรคำศัพท์ (Flashcards) -->
+    <section id="content-flashcards" class="mode-content hidden flex flex-col items-center flex-1">
+      <div class="max-w-xl w-full flex flex-col gap-5">
+        
+        <!-- Controls Bar -->
+        <div class="flex items-center justify-between text-sm">
+          <span class="text-xs font-semibold px-3 py-1 bg-white border border-slate-200 text-slate-600 rounded-full shadow-xs">
+            การ์ดใบที่ <span id="card-index" class="text-blue-600 font-bold">1</span> / <span id="card-total">20</span>
+          </span>
+          <div class="flex gap-2">
+            <button onclick="shuffleCards()" class="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 hover:text-blue-600 hover:bg-blue-50 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition">
+              <i data-lucide="shuffle" class="w-3.5 h-3.5"></i> สลับคำ
+            </button>
+            <button onclick="speakCurrentCard()" class="px-3 py-1.5 bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition">
+              <i data-lucide="volume-2" class="w-3.5 h-3.5"></i> ฟังเสียง
+            </button>
+          </div>
+        </div>
+
+        <!-- 3D Card Container -->
+        <div class="w-full h-80 perspective-1000 cursor-pointer select-none" onclick="flipCard()">
+          <div id="flashcard-inner" class="relative w-full h-full transform-style-3d transition-transform duration-500 shadow-xl rounded-3xl">
+            
+            <!-- Front Face -->
+            <div class="absolute inset-0 w-full h-full bg-white rounded-3xl border border-slate-200/90 p-8 flex flex-col items-center justify-between backface-hidden">
+              <div class="w-full flex justify-between items-center text-xs text-slate-400 font-medium">
+                <span class="flex items-center gap-1"><i data-lucide="tag" class="w-3.5 h-3.5"></i> คำศัพท์</span>
+                <span class="text-[11px] bg-slate-100 px-2.5 py-0.5 rounded-full">คลิกเพื่อดูคำแปล 👆</span>
+              </div>
+
+              <div class="text-center my-auto flex flex-col items-center gap-3">
+                <h2 id="card-word" class="text-4xl sm:text-5xl font-extrabold text-slate-800 tracking-tight">word</h2>
+                <p id="card-pronunciation" class="text-lg font-medium text-indigo-600 bg-indigo-50 px-4 py-1.5 rounded-xl border border-indigo-100">
+                  คำอ่าน
+                </p>
+              </div>
+
+              <div class="w-full flex justify-center">
+                <button type="button" onclick="event.stopPropagation(); speakCurrentCard();" class="p-3 bg-blue-100/80 hover:bg-blue-200 text-blue-700 rounded-full transition shadow-xs">
+                  <i data-lucide="volume-2" class="w-6 h-6"></i>
+                </button>
+              </div>
+            </div>
+
+            <!-- Back Face -->
+            <div class="absolute inset-0 w-full h-full bg-gradient-to-tr from-blue-600 via-indigo-600 to-indigo-700 text-white rounded-3xl p-8 flex flex-col items-center justify-between backface-hidden rotate-y-180">
+              <div class="w-full flex justify-between items-center text-xs text-blue-200 font-medium">
+                <span class="flex items-center gap-1"><i data-lucide="check" class="w-3.5 h-3.5"></i> คำแปลความหมาย</span>
+                <span class="text-[11px] bg-white/10 px-2.5 py-0.5 rounded-full">คลิกเพื่อดูคำศัพท์ 👆</span>
+              </div>
+
+              <div class="text-center my-auto">
+                <p id="card-meaning" class="text-3xl sm:text-4xl font-bold leading-relaxed">
+                  ความหมาย
+                </p>
+              </div>
+
+              <div class="w-full text-center text-xs text-blue-200">
+                <span id="card-back-sub">แตะที่การ์ดเพื่อพลิกกลับ</span>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- Navigation Buttons -->
+        <div class="flex items-center justify-between gap-4 mt-2">
+          <button onclick="prevCard()" class="flex-1 py-3 px-4 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold rounded-2xl flex items-center justify-center gap-2 shadow-xs transition">
+            <i data-lucide="chevron-left" class="w-5 h-5"></i> ก่อนหน้า
+          </button>
+          <button onclick="markCardMastered()" class="py-3 px-5 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 font-bold rounded-2xl flex items-center justify-center gap-2 shadow-xs transition" title="ทำเครื่องหมายว่าจำได้แล้ว">
+            <i data-lucide="check-circle" class="w-5 h-5"></i> จำได้แล้ว
+          </button>
+          <button onclick="nextCard()" class="flex-1 py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold rounded-2xl flex items-center justify-center gap-2 shadow-md shadow-blue-500/25 transition">
+            ถัดไป <i data-lucide="chevron-right" class="w-5 h-5"></i>
+          </button>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- MODE 3: แบบทดสอบ 4 ชอยส์ (Multiple Choice Quiz) -->
+    <section id="content-quiz" class="mode-content hidden flex flex-col items-center flex-1">
+      <div class="max-w-xl w-full bg-white rounded-3xl p-6 sm:p-8 shadow-sm border border-slate-200/80 flex flex-col gap-6">
+        
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="w-8 h-8 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-sm">
+              <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+            </span>
+            <span class="text-sm font-bold text-slate-700">แบบทดสอบ 4 ตัวเลือก</span>
+          </div>
+          <div class="text-xs font-semibold px-3 py-1 bg-purple-50 text-purple-700 rounded-full">
+            ข้อที่ <span id="quiz-index" class="font-bold">1</span> / <span id="quiz-total">10</span>
+          </div>
+        </div>
+
+        <!-- Question Box -->
+        <div class="py-8 px-6 bg-gradient-to-br from-slate-50 to-blue-50/50 rounded-2xl border border-slate-200/80 text-center flex flex-col items-center justify-center gap-3">
+          <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider">คำถาม</span>
+          <h3 id="quiz-question" class="text-3xl sm:text-4xl font-extrabold text-slate-800 tracking-tight">Question</h3>
+          <button onclick="speakQuizWord()" class="px-3.5 py-1.5 bg-blue-100/80 hover:bg-blue-200 text-blue-700 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition">
+            <i data-lucide="volume-2" class="w-4 h-4"></i> ฟังเสียงคำถาม
+          </button>
+        </div>
+
+        <!-- 4 Options Grid -->
+        <div id="quiz-options-container" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <!-- Options injected by JS -->
+        </div>
+
+        <!-- Next Question Button -->
+        <div class="pt-2 flex justify-between items-center">
+          <div class="text-xs font-semibold text-slate-500">
+            คะแนนปัจจุบัน: <span id="quiz-score" class="text-purple-600 font-bold text-sm">0</span>
+          </div>
+          <button id="quiz-next-btn" onclick="nextQuizQuestion()" class="hidden px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl text-sm transition">
+            ข้อต่อไป →
+          </button>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- MODE 4: จับคู่คำศัพท์ (Matching Game) -->
+    <section id="content-matching" class="mode-content hidden flex flex-col items-center flex-1">
+      <div class="max-w-3xl w-full bg-white rounded-3xl p-6 sm:p-8 shadow-sm border border-slate-200/80 flex flex-col gap-6">
+        
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center font-bold text-sm">
+              <i data-lucide="puzzle" class="w-4 h-4"></i>
+            </span>
+            <div>
+              <h3 class="text-sm font-bold text-slate-700">เกมจับคู่คำศัพท์ & ความหมาย</h3>
+              <p class="text-xs text-slate-400">แตะเลือก 2 แผ่นป้ายที่ตรงกันเพื่อจับคู่</p>
+            </div>
+          </div>
+          <button onclick="startMatchingGame()" class="px-3.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> สุ่มรอบใหม่
+          </button>
+        </div>
+
+        <!-- Matching Grid -->
+        <div id="matching-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 select-none">
+          <!-- Cards injected by JS -->
+        </div>
+
+        <div class="text-center pt-2">
+          <span class="text-xs font-semibold text-slate-500">
+            จับคู่สำเร็จแล้ว: <span id="matching-matched-count" class="text-amber-600 font-bold">0</span> / <span id="matching-total-pairs">6</span> คู่
+          </span>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- MODE 5: ตารางคำศัพท์ทั้งหมด (Full List) -->
+    <section id="content-list" class="mode-content hidden flex flex-col flex-1">
+      <div class="w-full bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 flex flex-col gap-5">
+        
+        <!-- Search and Filter Bar -->
+        <div class="flex flex-col sm:flex-row gap-3 items-center justify-between">
+          <div class="relative w-full sm:w-80">
+            <i data-lucide="search" class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input type="text" id="vocab-search-input" oninput="filterVocabTable()" placeholder="ค้นหาคำศัพท์ คำอ่าน หรือคำแปล..."
+                   class="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition" />
+          </div>
+          <div class="text-xs text-slate-500 font-medium">
+            แสดง <span id="table-count-label" class="font-bold text-blue-600">0</span> รายการ
+          </div>
+        </div>
+
+        <!-- Table Container -->
+        <div class="overflow-x-auto rounded-2xl border border-slate-100">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-slate-50/80 border-b border-slate-200 text-slate-500 text-xs uppercase font-semibold">
+              <tr>
+                <th class="py-3.5 px-4 w-16 text-center">ลำดับ</th>
+                <th class="py-3.5 px-4">คำศัพท์</th>
+                <th class="py-3.5 px-4">คำอ่าน</th>
+                <th class="py-3.5 px-4">คำแปล / ความหมาย</th>
+                <th class="py-3.5 px-4 w-20 text-center">ฟังเสียง</th>
+              </tr>
+            </thead>
+            <tbody id="vocab-table-body" class="divide-y divide-slate-100">
+              <!-- Injected by JS -->
+            </tbody>
+          </table>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="mt-auto py-5 text-center text-xs text-slate-400 border-t border-slate-200/60 bg-white/40">
+    <p>SmartVocab 🎓 ระบบฝึกฝนคำศัพท์ภาษาไทยและภาษาอังกฤษ พร้อมระบบเขียนตามคำบอกและอ่านออกเสียง</p>
+  </footer>
+
+  <!-- Load Vocab Data -->
+  <script src="data.js"></script>
+
+  <!-- Main Application Script -->
+  <script>
+    // --- Application State ---
+    let currentCategory = null;
+    let activeWords = [];
+    let activeTab = 'dictation';
+    let speechRate = 1.0;
+    let autoSpeak = true;
+    let dictationInputMode = 'pen'; // 'pen' or 'keyboard'
+
+    // Mode-specific state
+    let dictationIndex = 0;
+    let dictationScore = { correct: 0, wrong: 0 };
+    let currentDictationWord = null;
+
+    let cardIndex = 0;
+    let cardFlipped = false;
+
+    let quizIndex = 0;
+    let quizScore = 0;
+    let quizQuestions = [];
+    let currentQuizWord = null;
+
+    let matchingCards = [];
+    let selectedMatching = [];
+    let matchedPairs = 0;
+
+    // --- Handwriting Canvas Engine ---
+    const CanvasManager = {
+      canvas: null,
+      ctx: null,
+      drawing: false,
+      strokes: [],           // Stored strokes for Undo
+      currentStroke: null,
+      color: '#1e293b',
+      size: 4,
+      isEraser: false,
+      showGhostGuide: false,
+      dpr: 1,
+
+      init() {
+        this.canvas = document.getElementById('handwriting-canvas');
+        if (!this.canvas) return;
+        this.ctx = this.canvas.getContext('2d');
+        this.dpr = window.devicePixelRatio || 1;
+
+        this.resize();
+        window.addEventListener('resize', () => this.resize());
+
+        // Pointer Events (supports stylus, apple pencil, surface pen, touch, mouse)
+        this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
+        this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
+        this.canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
+        this.canvas.addEventListener('pointercancel', (e) => this.onPointerUp(e));
+        this.canvas.addEventListener('pointerleave', (e) => this.onPointerUp(e));
+      },
+
+      resize() {
+        if (!this.canvas) return;
+        const rect = this.canvas.parentElement.getBoundingClientRect();
+        const width = rect.width;
+        const height = rect.height;
+
+        this.canvas.width = width * this.dpr;
+        this.canvas.height = height * this.dpr;
+        this.canvas.style.width = `${width}px`;
+        this.canvas.style.height = `${height}px`;
+
+        this.ctx.scale(this.dpr, this.dpr);
+        this.redraw();
+      },
+
+      getPoint(e) {
+        const rect = this.canvas.getBoundingClientRect();
+        // Support pressure sensitivity from styluses (Surface Pen, Apple Pencil)
+        let pressure = e.pressure;
+        if (pressure === 0 || pressure === undefined || isNaN(pressure)) {
+          pressure = 0.5;
+        }
+        return {
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+          pressure: pressure
+        };
+      },
+
+      onPointerDown(e) {
+        e.preventDefault();
+        try {
+          this.canvas.setPointerCapture(e.pointerId);
+        } catch (err) {}
+
+        this.drawing = true;
+        const pt = this.getPoint(e);
+        this.currentStroke = {
+          color: this.isEraser ? '#ffffff' : this.color,
+          size: this.isEraser ? this.size * 5 : this.size,
+          isEraser: this.isEraser,
+          points: [pt]
+        };
+        this.strokes.push(this.currentStroke);
+        this.redraw();
+      },
+
+      onPointerMove(e) {
+        if (!this.drawing || !this.currentStroke) return;
+        e.preventDefault();
+        const pt = this.getPoint(e);
+        this.currentStroke.points.push(pt);
+        this.redraw();
+      },
+
+      onPointerUp(e) {
+        if (!this.drawing) return;
+        this.drawing = false;
+        try {
+          this.canvas.releasePointerCapture(e.pointerId);
+        } catch (err) {}
+      },
+
+      undo() {
+        if (this.strokes.length > 0) {
+          this.strokes.pop();
+          this.redraw();
+          AudioEngine.click();
+        }
+      },
+
+      clear() {
+        this.strokes = [];
+        this.redraw();
+        AudioEngine.click();
+      },
+
+      drawNotebookLines(w, h) {
+        const ctx = this.ctx;
+        ctx.save();
+
+        // Background paper texture
+        ctx.fillStyle = '#fafbfc';
+        ctx.fillRect(0, 0, w, h);
+
+        const midY = h / 2;
+        const lineSpacing = h * 0.22;
+
+        const topY = midY - lineSpacing;
+        const bottomY = midY + lineSpacing;
+
+        // Top line (solid light blue)
+        ctx.strokeStyle = '#dbeafe';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(10, topY);
+        ctx.lineTo(w - 10, topY);
+        ctx.stroke();
+
+        // Middle dashed line (guide line for lowercase/vowels)
+        ctx.strokeStyle = '#93c5fd';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.moveTo(10, midY);
+        ctx.lineTo(w - 10, midY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Baseline (solid light blue)
+        ctx.strokeStyle = '#bfdbfe';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(10, bottomY);
+        ctx.lineTo(w - 10, bottomY);
+        ctx.stroke();
+
+        ctx.restore();
+      },
+
+      drawGhostGuide(w, h) {
+        if (!this.showGhostGuide || !currentDictationWord) return;
+        const ctx = this.ctx;
+        ctx.save();
+        
+        ctx.font = `bold ${Math.round(h * 0.35)}px 'Prompt', sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        // Draw translucent dashed / shadow model text
+        ctx.fillStyle = 'rgba(99, 102, 241, 0.25)';
+        ctx.fillText(currentDictationWord.word, w / 2, h / 2);
+
+        // Draw light outline
+        ctx.strokeStyle = 'rgba(99, 102, 241, 0.4)';
+        ctx.lineWidth = 1;
+        ctx.strokeText(currentDictationWord.word, w / 2, h / 2);
+
+        ctx.restore();
+      },
+
+      redraw() {
+        if (!this.ctx || !this.canvas) return;
+        const rect = this.canvas.parentElement.getBoundingClientRect();
+        const w = rect.width;
+        const h = rect.height;
+
+        this.ctx.clearRect(0, 0, w, h);
+        this.drawNotebookLines(w, h);
+        this.drawGhostGuide(w, h);
+
+        // Render ink strokes with smooth quadratic bezier curves
+        this.strokes.forEach(stroke => {
+          const pts = stroke.points;
+          if (pts.length === 0) return;
+
+          this.ctx.save();
+          this.ctx.lineCap = 'round';
+          this.ctx.lineJoin = 'round';
+
+          if (stroke.isEraser) {
+            this.ctx.strokeStyle = '#ffffff';
+            this.ctx.lineWidth = stroke.size;
+          } else {
+            this.ctx.strokeStyle = stroke.color;
+          }
+
+          if (pts.length === 1) {
+            this.ctx.fillStyle = stroke.color;
+            this.ctx.beginPath();
+            const radius = (stroke.size * (0.6 + pts[0].pressure * 0.8)) / 2;
+            this.ctx.arc(pts[0].x, pts[0].y, Math.max(1, radius), 0, Math.PI * 2);
+            this.ctx.fill();
+          } else {
+            for (let i = 0; i < pts.length - 1; i++) {
+              const p1 = pts[i];
+              const p2 = pts[i + 1];
+
+              this.ctx.beginPath();
+              this.ctx.moveTo(p1.x, p1.y);
+
+              // Smooth curve to midpoint
+              const midX = (p1.x + p2.x) / 2;
+              const midY = (p1.y + p2.y) / 2;
+              this.ctx.quadraticCurveTo(p1.x, p1.y, midX, midY);
+
+              // Modulate width with stylus pressure if supported
+              const pressureFactor = 0.5 + (p2.pressure || 0.5) * 0.8;
+              this.ctx.lineWidth = stroke.size * pressureFactor;
+              this.ctx.stroke();
+            }
+          }
+
+          this.ctx.restore();
+        });
+      }
+    };
+
+    function setPenColor(color) {
+      CanvasManager.isEraser = false;
+      CanvasManager.color = color;
+      document.getElementById('eraser-btn').classList.remove('bg-amber-100', 'border-amber-300', 'text-amber-800');
+      
+      document.querySelectorAll('.pen-color-btn').forEach(btn => {
+        btn.classList.remove('ring-slate-900', 'ring-blue-600', 'ring-rose-600', 'ring-emerald-600');
+        btn.classList.add('ring-transparent');
+      });
+      event.target.classList.remove('ring-transparent');
+      event.target.classList.add('ring-slate-900');
+      AudioEngine.click();
+    }
+
+    function setPenSize(size) {
+      CanvasManager.size = size;
+      document.querySelectorAll('.pen-size-btn').forEach(btn => {
+        btn.classList.remove('bg-blue-50', 'border-blue-300', 'text-blue-700');
+        btn.classList.add('bg-white', 'text-slate-600');
+      });
+      event.target.classList.remove('bg-white', 'text-slate-600');
+      event.target.classList.add('bg-blue-50', 'border-blue-300', 'text-blue-700');
+      AudioEngine.click();
+    }
+
+    function toggleEraser() {
+      CanvasManager.isEraser = !CanvasManager.isEraser;
+      const btn = document.getElementById('eraser-btn');
+      btn.classList.toggle('bg-amber-100', CanvasManager.isEraser);
+      btn.classList.toggle('border-amber-300', CanvasManager.isEraser);
+      btn.classList.toggle('text-amber-800', CanvasManager.isEraser);
+      AudioEngine.click();
+    }
+
+    function toggleGhostGuide() {
+      CanvasManager.showGhostGuide = !CanvasManager.showGhostGuide;
+      const btn = document.getElementById('overlay-guide-btn');
+      const text = document.getElementById('overlay-guide-text');
+      btn.classList.toggle('bg-indigo-600', CanvasManager.showGhostGuide);
+      btn.classList.toggle('text-white', CanvasManager.showGhostGuide);
+      btn.classList.toggle('bg-indigo-50', !CanvasManager.showGhostGuide);
+      btn.classList.toggle('text-indigo-700', !CanvasManager.showGhostGuide);
+      text.textContent = CanvasManager.showGhostGuide ? 'ซ่อนรอยประเฉลย' : 'ทาบรอยประเฉลย';
+      CanvasManager.redraw();
+      AudioEngine.click();
+    }
+
+    function undoStroke() {
+      CanvasManager.undo();
+    }
+
+    function clearCanvas() {
+      CanvasManager.clear();
+    }
+
+    function setInputMode(mode) {
+      dictationInputMode = mode;
+      const penBtn = document.getElementById('mode-pen-btn');
+      const kbBtn = document.getElementById('mode-keyboard-btn');
+      const penContainer = document.getElementById('pen-input-container');
+      const kbContainer = document.getElementById('keyboard-input-container');
+
+      if (mode === 'pen') {
+        penBtn.classList.add('bg-white', 'text-blue-700', 'shadow-xs');
+        penBtn.classList.remove('text-slate-600');
+        kbBtn.classList.remove('bg-white', 'text-blue-700', 'shadow-xs');
+        kbBtn.classList.add('text-slate-600');
+
+        penContainer.classList.remove('hidden');
+        penContainer.classList.add('flex');
+        kbContainer.classList.add('hidden');
+        kbContainer.classList.remove('flex');
+
+        setTimeout(() => CanvasManager.resize(), 50);
+      } else {
+        kbBtn.classList.add('bg-white', 'text-blue-700', 'shadow-xs');
+        kbBtn.classList.remove('text-slate-600');
+        penBtn.classList.remove('bg-white', 'text-blue-700', 'shadow-xs');
+        penBtn.classList.add('text-slate-600');
+
+        kbContainer.classList.remove('hidden');
+        kbContainer.classList.add('flex');
+        penContainer.classList.add('hidden');
+        penContainer.classList.remove('flex');
+
+        document.getElementById('dictation-input').focus();
+      }
+      AudioEngine.click();
+    }
+
+    // --- Web Audio Synthesizer ---
+    const AudioEngine = {
+      ctx: null,
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) this.ctx = new AudioContext();
+        }
+      },
+      playTone(freq, type, duration, startTime = 0) {
+        this.init();
+        if (!this.ctx) return;
+        try {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, this.ctx.currentTime + startTime);
+          gain.gain.setValueAtTime(0.15, this.ctx.currentTime + startTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + startTime + duration);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(this.ctx.currentTime + startTime);
+          osc.stop(this.ctx.currentTime + startTime + duration);
+        } catch (e) {
+          console.error(e);
+        }
+      },
+      correct() {
+        this.playTone(523.25, 'sine', 0.15, 0);     // C5
+        this.playTone(659.25, 'sine', 0.25, 0.12);   // E5
+        this.playTone(783.99, 'sine', 0.35, 0.24);   // G5
+      },
+      wrong() {
+        this.playTone(250, 'sawtooth', 0.2, 0);
+        this.playTone(200, 'sawtooth', 0.3, 0.15);
+      },
+      click() {
+        this.playTone(800, 'sine', 0.05, 0);
+      },
+      celebrate() {
+        const notes = [523.25, 659.25, 783.99, 1046.50];
+        notes.forEach((freq, idx) => {
+          this.playTone(freq, 'triangle', 0.3, idx * 0.12);
+        });
+        if (typeof confetti === 'function') {
+          confetti({
+            particleCount: 80,
+            spread: 70,
+            origin: { y: 0.6 }
+          });
+        }
+      }
+    };
+
+    // --- Web Speech API TTS ---
+    function speakText(text, lang) {
+      if (!('speechSynthesis' in window)) {
+        alert('เบราว์เซอร์ของคุณยังไม่รองรับระบบอ่านออกเสียง');
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = speechRate;
+
+      if (lang === 'en') {
+        utterance.lang = 'en-US';
+      } else if (lang === 'th') {
+        utterance.lang = 'th-TH';
+      }
+
+      const voices = window.speechSynthesis.getVoices();
+      if (voices.length > 0) {
+        if (lang === 'en') {
+          const enVoice = voices.find(v => v.lang.startsWith('en') && (v.name.includes('Google') || v.name.includes('Natural') || v.name.includes('David') || v.name.includes('Zira')));
+          if (enVoice) utterance.voice = enVoice;
+        } else if (lang === 'th') {
+          const thVoice = voices.find(v => v.lang.startsWith('th') || v.name.includes('Thai') || v.name.includes('Premwadee') || v.name.includes('Niwat'));
+          if (thVoice) utterance.voice = thVoice;
+        }
+      }
+
+      window.speechSynthesis.speak(utterance);
+    }
+
+    function toggleSpeechSpeed() {
+      if (speechRate === 1.0) speechRate = 0.75;
+      else if (speechRate === 0.75) speechRate = 1.25;
+      else speechRate = 1.0;
+      document.getElementById('speed-label').textContent = speechRate + 'x';
+      AudioEngine.click();
+    }
+
+    function toggleAutoSpeak() {
+      autoSpeak = !autoSpeak;
+      const label = document.getElementById('auto-speak-label');
+      label.textContent = autoSpeak ? 'เปิด' : 'ปิด';
+      label.parentElement.classList.toggle('bg-blue-50', autoSpeak);
+      label.parentElement.classList.toggle('text-blue-700', autoSpeak);
+      AudioEngine.click();
+    }
+
+    // --- Initialization ---
+    window.addEventListener('DOMContentLoaded', () => {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+      }
+
+      CanvasManager.init();
+      initCategories();
+      lucide.createIcons();
+    });
+
+    function initCategories() {
+      const select = document.getElementById('category-select');
+      select.innerHTML = '';
+      VOCAB_DATA.categories.forEach(cat => {
+        const opt = document.createElement('option');
+        opt.value = cat.id;
+        opt.textContent = `${cat.title}`;
+        select.appendChild(opt);
+      });
+
+      currentCategory = VOCAB_DATA.categories[0];
+      populateRanges();
+      applyFilters();
+    }
+
+    function onCategoryChange() {
+      const catId = document.getElementById('category-select').value;
+      currentCategory = VOCAB_DATA.categories.find(c => c.id === catId);
+      populateRanges();
+      applyFilters();
+    }
+
+    function populateRanges() {
+      const rangeSelect = document.getElementById('range-select');
+      rangeSelect.innerHTML = '';
+
+      const total = currentCategory.words.length;
+      const step = 25;
+
+      const allOpt = document.createElement('option');
+      allOpt.value = 'all';
+      allOpt.textContent = `ทั้งหมด (${total} คำ)`;
+      rangeSelect.appendChild(allOpt);
+
+      if (total > step) {
+        for (let i = 0; i < total; i += step) {
+          const end = Math.min(i + step, total);
+          const opt = document.createElement('option');
+          opt.value = `${i}-${end}`;
+          opt.textContent = `คำที่ ${i + 1} - ${end} (${end - i} คำ)`;
+          rangeSelect.appendChild(opt);
+        }
+      }
+    }
+
+    function onRangeChange() {
+      applyFilters();
+    }
+
+    function applyFilters() {
+      const rangeVal = document.getElementById('range-select').value;
+      if (rangeVal === 'all') {
+        activeWords = [...currentCategory.words];
+      } else {
+        const [start, end] = rangeVal.split('-').map(Number);
+        activeWords = currentCategory.words.slice(start, end);
+      }
+
+      document.getElementById('current-count-num').textContent = activeWords.length;
+      refreshActiveTab();
+      renderTable();
+    }
+
+    // --- Tab Switching ---
+    function switchTab(tab) {
+      activeTab = tab;
+      AudioEngine.click();
+
+      document.querySelectorAll('.mode-tab').forEach(btn => {
+        btn.classList.remove('bg-gradient-to-r', 'from-blue-600', 'to-indigo-600', 'text-white', 'shadow-md', 'shadow-blue-500/20');
+        btn.classList.add('text-slate-600', 'hover:bg-slate-100');
+      });
+      const activeBtn = document.getElementById(`tab-${tab}`);
+      if (activeBtn) {
+        activeBtn.classList.remove('text-slate-600', 'hover:bg-slate-100');
+        activeBtn.classList.add('bg-gradient-to-r', 'from-blue-600', 'to-indigo-600', 'text-white', 'shadow-md', 'shadow-blue-500/20');
+      }
+
+      document.querySelectorAll('.mode-content').forEach(el => el.classList.add('hidden'));
+      const activeContent = document.getElementById(`content-${tab}`);
+      if (activeContent) activeContent.classList.remove('hidden');
+
+      refreshActiveTab();
+      lucide.createIcons();
+    }
+
+    function refreshActiveTab() {
+      if (activeTab === 'dictation') initDictation();
+      else if (activeTab === 'flashcards') initFlashcards();
+      else if (activeTab === 'quiz') initQuiz();
+      else if (activeTab === 'matching') startMatchingGame();
+      else if (activeTab === 'list') renderTable();
+    }
+
+    // ==========================================
+    // MODE 1: เขียนตามคำบอก (Dictation)
+    // ==========================================
+    function initDictation() {
+      dictationIndex = 0;
+      dictationScore = { correct: 0, wrong: 0 };
+      document.getElementById('dictation-correct-count').textContent = '0';
+      document.getElementById('dictation-wrong-count').textContent = '0';
+      document.getElementById('dictation-total').textContent = activeWords.length;
+
+      loadDictationQuestion();
+    }
+
+    function loadDictationQuestion() {
+      if (activeWords.length === 0) return;
+      currentDictationWord = activeWords[dictationIndex];
+
+      document.getElementById('dictation-index').textContent = dictationIndex + 1;
+      const pct = ((dictationIndex + 1) / activeWords.length) * 100;
+      document.getElementById('dictation-progress-bar').style.width = `${pct}%`;
+
+      document.getElementById('dictation-hint-meaning').textContent = currentDictationWord.meaning;
+      document.getElementById('dictation-extra-hint').classList.add('hidden');
+      document.getElementById('dictation-extra-hint').textContent = '';
+
+      // Reset Keyboard View
+      const input = document.getElementById('dictation-input');
+      input.value = '';
+      input.disabled = false;
+      document.getElementById('dictation-submit-btn').classList.remove('hidden');
+      document.getElementById('dictation-next-btn').classList.add('hidden');
+
+      // Reset Pen Canvas View
+      CanvasManager.clear();
+      CanvasManager.showGhostGuide = false;
+      const overlayBtn = document.getElementById('overlay-guide-btn');
+      overlayBtn.classList.remove('bg-indigo-600', 'text-white');
+      overlayBtn.classList.add('bg-indigo-50', 'text-indigo-700');
+      document.getElementById('overlay-guide-text').textContent = 'ทาบรอยประเฉลย';
+
+      document.getElementById('pen-reveal-btn').classList.remove('hidden');
+      document.getElementById('pen-self-grade-box').classList.add('hidden');
+
+      const feedback = document.getElementById('dictation-feedback');
+      feedback.classList.add('hidden');
+      feedback.className = 'hidden p-4 rounded-2xl text-center text-sm font-semibold transition';
+
+      setTimeout(() => CanvasManager.resize(), 60);
+
+      if (autoSpeak) {
+        setTimeout(() => speakCurrentDictation(), 250);
+      }
+    }
+
+    function speakCurrentDictation() {
+      if (!currentDictationWord) return;
+      speakText(currentDictationWord.word, currentCategory.lang);
+    }
+
+    function showDictationHint() {
+      if (!currentDictationWord) return;
+      const hintEl = document.getElementById('dictation-extra-hint');
+      const targetWord = currentDictationWord.word;
+      
+      let hintText = `คำอ่าน: [${currentDictationWord.pronunciation}]`;
+      if (currentCategory.lang === 'en') {
+        hintText += ` • ตัวแรก: "${targetWord[0].toUpperCase()}" (${targetWord.length} อักษร)`;
+      } else {
+        hintText += ` • ขึ้นต้นด้วย: "${targetWord[0]}"`;
+      }
+      
+      hintEl.textContent = hintText;
+      hintEl.classList.remove('hidden');
+    }
+
+    // Pen Mode Reveal & Grade
+    function revealPenAnswer() {
+      if (!currentDictationWord) return;
+      AudioEngine.click();
+      CanvasManager.showGhostGuide = true;
+      CanvasManager.redraw();
+
+      const feedback = document.getElementById('dictation-feedback');
+      feedback.classList.remove('hidden');
+      feedback.className = 'p-4 rounded-2xl text-center text-base font-bold bg-indigo-50 text-indigo-900 border border-indigo-200';
+      feedback.innerHTML = `
+        <div class="mb-1">เฉลยตัวสะกดที่ถูกต้อง:</div>
+        <div class="text-3xl font-extrabold text-indigo-700 my-1">${currentDictationWord.word}</div>
+        <div class="text-xs text-indigo-500 font-normal">คำอ่าน: [${currentDictationWord.pronunciation}] • เทียบกับลายมือของคุณบนกระดานด้านบน แล้วให้คะแนนตนเอง:</div>
+      `;
+
+      document.getElementById('pen-reveal-btn').classList.add('hidden');
+      document.getElementById('pen-self-grade-box').classList.remove('hidden');
+      document.getElementById('pen-self-grade-box').classList.add('flex');
+    }
+
+    function gradePenAnswer(isCorrect) {
+      if (isCorrect) {
+        AudioEngine.correct();
+        dictationScore.correct++;
+        document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
+      } else {
+        AudioEngine.wrong();
+        dictationScore.wrong++;
+        document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
+      }
+      nextDictationWord();
+    }
+
+    // Keyboard Submit
+    function submitDictation(e) {
+      if (e) e.preventDefault();
+      if (!currentDictationWord) return;
+
+      const input = document.getElementById('dictation-input');
+      const userAns = input.value.trim().toLowerCase();
+      const targetAns = currentDictationWord.word.trim().toLowerCase();
+
+      const feedback = document.getElementById('dictation-feedback');
+      feedback.classList.remove('hidden');
+
+      if (userAns === targetAns) {
+        AudioEngine.correct();
+        dictationScore.correct++;
+        document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
+
+        feedback.className = 'p-4 rounded-2xl text-center text-sm font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+        feedback.innerHTML = `🎉 ยอดเยี่ยมมาก! สะกดถูกต้อง: <span class="font-extrabold text-emerald-900 underline">${currentDictationWord.word}</span>`;
+
+        input.disabled = true;
+        document.getElementById('dictation-submit-btn').classList.add('hidden');
+        document.getElementById('dictation-next-btn').classList.remove('hidden');
+        document.getElementById('dictation-next-btn').focus();
+
+        setTimeout(() => {
+          if (!document.getElementById('dictation-next-btn').classList.contains('hidden')) {
+            nextDictationWord();
+          }
+        }, 1600);
+
+      } else {
+        AudioEngine.wrong();
+        dictationScore.wrong++;
+        document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
+
+        feedback.className = 'p-4 rounded-2xl text-center text-sm font-semibold bg-rose-50 text-rose-700 border border-rose-200';
+        feedback.innerHTML = `ยังไม่ถูกต้องครับ คำตอบที่ถูกต้องคือ: <span class="font-extrabold text-rose-900 underline text-base ml-1">${currentDictationWord.word}</span> (คำอ่าน: ${currentDictationWord.pronunciation})`;
+
+        input.disabled = true;
+        document.getElementById('dictation-submit-btn').classList.add('hidden');
+        document.getElementById('dictation-next-btn').classList.remove('hidden');
+        document.getElementById('dictation-next-btn').focus();
+      }
+    }
+
+    function nextDictationWord() {
+      dictationIndex++;
+      if (dictationIndex >= activeWords.length) {
+        AudioEngine.celebrate();
+        const feedback = document.getElementById('dictation-feedback');
+        feedback.classList.remove('hidden');
+        feedback.className = 'p-5 rounded-2xl text-center bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 text-blue-900';
+        feedback.innerHTML = `
+          <h4 class="text-xl font-bold mb-1">🎊 ยินดีด้วย! ทำแบบฝึกหัดครบชุดแล้ว</h4>
+          <p class="text-sm">คะแนนที่ได้: ถูกต้อง ${dictationScore.correct} คำ / ผิด ${dictationScore.wrong} คำ</p>
+          <button onclick="resetDictation()" class="mt-3 px-5 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition">ฝึกซ้ำรอบใหม่</button>
+        `;
+        document.getElementById('dictation-submit-btn').classList.add('hidden');
+        document.getElementById('dictation-next-btn').classList.add('hidden');
+        document.getElementById('dictation-input').disabled = true;
+        document.getElementById('pen-reveal-btn').classList.add('hidden');
+        document.getElementById('pen-self-grade-box').classList.add('hidden');
+      } else {
+        loadDictationQuestion();
+      }
+    }
+
+    function resetDictation() {
+      initDictation();
+    }
+
+    // ==========================================
+    // MODE 2: บัตรคำศัพท์ (Flashcards)
+    // ==========================================
+    function initFlashcards() {
+      cardIndex = 0;
+      cardFlipped = false;
+      document.getElementById('card-total').textContent = activeWords.length;
+      loadCard();
+    }
+
+    function loadCard() {
+      if (activeWords.length === 0) return;
+      cardFlipped = false;
+      const inner = document.getElementById('flashcard-inner');
+      inner.classList.remove('rotate-y-180');
+
+      const wordObj = activeWords[cardIndex];
+      document.getElementById('card-index').textContent = cardIndex + 1;
+      document.getElementById('card-word').textContent = wordObj.word;
+      document.getElementById('card-pronunciation').textContent = wordObj.pronunciation ? `[${wordObj.pronunciation}]` : '';
+      document.getElementById('card-meaning').textContent = wordObj.meaning;
+
+      if (autoSpeak) {
+        setTimeout(() => speakCurrentCard(), 250);
+      }
+    }
+
+    function flipCard() {
+      cardFlipped = !cardFlipped;
+      AudioEngine.click();
+      const inner = document.getElementById('flashcard-inner');
+      inner.classList.toggle('rotate-y-180', cardFlipped);
+    }
+
+    function speakCurrentCard() {
+      if (!activeWords[cardIndex]) return;
+      speakText(activeWords[cardIndex].word, currentCategory.lang);
+    }
+
+    function nextCard() {
+      cardIndex = (cardIndex + 1) % activeWords.length;
+      loadCard();
+    }
+
+    function prevCard() {
+      cardIndex = (cardIndex - 1 + activeWords.length) % activeWords.length;
+      loadCard();
+    }
+
+    function shuffleCards() {
+      activeWords.sort(() => Math.random() - 0.5);
+      cardIndex = 0;
+      AudioEngine.click();
+      loadCard();
+    }
+
+    function markCardMastered() {
+      AudioEngine.correct();
+      nextCard();
+    }
+
+    // ==========================================
+    // MODE 3: แบบทดสอบ 4 ชอยส์ (Multiple Choice Quiz)
+    // ==========================================
+    function initQuiz() {
+      quizIndex = 0;
+      quizScore = 0;
+      document.getElementById('quiz-score').textContent = '0';
+      
+      const pool = [...activeWords].sort(() => Math.random() - 0.5);
+      quizQuestions = pool.slice(0, Math.min(15, pool.length));
+      document.getElementById('quiz-total').textContent = quizQuestions.length;
+
+      loadQuizQuestion();
+    }
+
+    function loadQuizQuestion() {
+      if (quizQuestions.length === 0) return;
+      currentQuizWord = quizQuestions[quizIndex];
+      document.getElementById('quiz-index').textContent = quizIndex + 1;
+      document.getElementById('quiz-question').textContent = currentQuizWord.word;
+      document.getElementById('quiz-next-btn').classList.add('hidden');
+
+      const distractors = activeWords
+        .filter(w => w.id !== currentQuizWord.id)
+        .sort(() => Math.random() - 0.5)
+        .slice(0, 3);
+
+      const options = [currentQuizWord, ...distractors].sort(() => Math.random() - 0.5);
+
+      const container = document.getElementById('quiz-options-container');
+      container.innerHTML = '';
+
+      options.forEach(opt => {
+        const btn = document.createElement('button');
+        btn.className = 'quiz-opt-btn p-4 rounded-2xl border-2 border-slate-200 hover:border-blue-500 hover:bg-blue-50/50 text-slate-800 font-bold text-sm sm:text-base text-left transition flex items-center justify-between shadow-xs';
+        btn.innerHTML = `
+          <span>${opt.meaning}</span>
+          <span class="opt-icon w-6 h-6 rounded-full border border-slate-300 flex items-center justify-center text-xs font-semibold text-slate-400"></span>
+        `;
+        btn.onclick = () => selectQuizAnswer(opt, btn);
+        container.appendChild(btn);
+      });
+
+      if (autoSpeak) {
+        setTimeout(() => speakQuizWord(), 250);
+      }
+    }
+
+    function speakQuizWord() {
+      if (!currentQuizWord) return;
+      speakText(currentQuizWord.word, currentCategory.lang);
+    }
+
+    function selectQuizAnswer(chosenOpt, chosenBtn) {
+      const buttons = document.querySelectorAll('.quiz-opt-btn');
+      buttons.forEach(btn => btn.disabled = true);
+
+      const isCorrect = chosenOpt.id === currentQuizWord.id;
+
+      if (isCorrect) {
+        AudioEngine.correct();
+        quizScore++;
+        document.getElementById('quiz-score').textContent = quizScore;
+        chosenBtn.classList.remove('border-slate-200', 'hover:border-blue-500');
+        chosenBtn.classList.add('border-emerald-500', 'bg-emerald-50', 'text-emerald-800');
+        chosenBtn.querySelector('.opt-icon').innerHTML = '✓';
+        chosenBtn.querySelector('.opt-icon').classList.add('bg-emerald-500', 'text-white', 'border-emerald-500');
+      } else {
+        AudioEngine.wrong();
+        chosenBtn.classList.remove('border-slate-200');
+        chosenBtn.classList.add('border-rose-500', 'bg-rose-50', 'text-rose-800');
+        chosenBtn.querySelector('.opt-icon').innerHTML = '✕';
+        chosenBtn.querySelector('.opt-icon').classList.add('bg-rose-500', 'text-white', 'border-rose-500');
+
+        buttons.forEach(btn => {
+          if (btn.textContent.includes(currentQuizWord.meaning)) {
+            btn.classList.add('border-emerald-500', 'bg-emerald-50', 'text-emerald-800');
+            btn.querySelector('.opt-icon').innerHTML = '✓';
+            btn.querySelector('.opt-icon').classList.add('bg-emerald-500', 'text-white', 'border-emerald-500');
+          }
+        });
+      }
+
+      document.getElementById('quiz-next-btn').classList.remove('hidden');
+      document.getElementById('quiz-next-btn').focus();
+    }
+
+    function nextQuizQuestion() {
+      quizIndex++;
+      if (quizIndex >= quizQuestions.length) {
+        AudioEngine.celebrate();
+        const container = document.getElementById('quiz-options-container');
+        container.innerHTML = `
+          <div class="col-span-full p-6 text-center bg-purple-50 rounded-2xl border border-purple-200">
+            <h4 class="text-xl font-bold text-purple-900 mb-2">🎉 ยอดเยี่ยม! ทำแบบทดสอบครบแล้ว</h4>
+            <p class="text-base text-purple-700 font-semibold mb-4">คะแนนของคุณ: ${quizScore} / ${quizQuestions.length}</p>
+            <button onclick="initQuiz()" class="px-6 py-2.5 bg-purple-600 text-white rounded-xl font-bold hover:bg-purple-700 transition">
+              ทำแบบทดสอบอีกครั้ง
+            </button>
+          </div>
+        `;
+        document.getElementById('quiz-next-btn').classList.add('hidden');
+      } else {
+        loadQuizQuestion();
+      }
+    }
+
+    // ==========================================
+    // MODE 4: จับคู่คำศัพท์ (Matching Game)
+    // ==========================================
+    function startMatchingGame() {
+      selectedMatching = [];
+      matchedPairs = 0;
+      document.getElementById('matching-matched-count').textContent = '0';
+
+      const pool = [...activeWords].sort(() => Math.random() - 0.5).slice(0, 6);
+      document.getElementById('matching-total-pairs').textContent = pool.length;
+
+      matchingCards = [];
+      pool.forEach(item => {
+        matchingCards.push({ id: item.id, type: 'word', text: item.word, lang: currentCategory.lang });
+        matchingCards.push({ id: item.id, type: 'meaning', text: item.meaning, lang: 'th' });
+      });
+
+      matchingCards.sort(() => Math.random() - 0.5);
+
+      const grid = document.getElementById('matching-grid');
+      grid.innerHTML = '';
+
+      matchingCards.forEach((card, index) => {
+        const el = document.createElement('div');
+        el.className = 'matching-tile h-24 p-3 bg-white border-2 border-slate-200 rounded-2xl flex items-center justify-center text-center font-bold text-sm cursor-pointer hover:border-amber-400 hover:shadow-md transition active:scale-95';
+        el.textContent = card.text;
+        el.dataset.index = index;
+        el.onclick = () => onSelectMatchingTile(card, el);
+        grid.appendChild(el);
+      });
+    }
+
+    function onSelectMatchingTile(card, element) {
+      if (element.classList.contains('matched') || element.classList.contains('selected')) return;
+
+      AudioEngine.click();
+      if (card.type === 'word') {
+        speakText(card.text, card.lang);
+      }
+
+      element.classList.add('selected', 'border-amber-500', 'bg-amber-50', 'text-amber-900');
+      selectedMatching.push({ card, element });
+
+      if (selectedMatching.length === 2) {
+        const [first, second] = selectedMatching;
+        if (first.card.id === second.card.id && first.card.type !== second.card.type) {
+          AudioEngine.correct();
+          matchedPairs++;
+          document.getElementById('matching-matched-count').textContent = matchedPairs;
+
+          first.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50');
+          second.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50');
+          first.element.classList.add('matched', 'border-emerald-500', 'bg-emerald-100/60', 'text-emerald-800', 'opacity-60', 'cursor-default');
+          second.element.classList.add('matched', 'border-emerald-500', 'bg-emerald-100/60', 'text-emerald-800', 'opacity-60', 'cursor-default');
+
+          selectedMatching = [];
+
+          if (matchedPairs === matchingCards.length / 2) {
+            AudioEngine.celebrate();
+          }
+        } else {
+          AudioEngine.wrong();
+          first.element.classList.add('border-rose-400', 'bg-rose-50');
+          second.element.classList.add('border-rose-400', 'bg-rose-50');
+
+          setTimeout(() => {
+            first.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50', 'border-rose-400', 'bg-rose-50', 'text-amber-900');
+            second.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50', 'border-rose-400', 'bg-rose-50', 'text-amber-900');
+            selectedMatching = [];
+          }, 600);
+        }
+      }
+    }
+
+    // ==========================================
+    // MODE 5: ตารางคำศัพท์ทั้งหมด (Full List)
+    // ==========================================
+    function renderTable() {
+      const tbody = document.getElementById('vocab-table-body');
+      tbody.innerHTML = '';
+
+      const query = (document.getElementById('vocab-search-input')?.value || '').toLowerCase().trim();
+      const filtered = activeWords.filter(w => {
+        return w.word.toLowerCase().includes(query) ||
+               (w.pronunciation && w.pronunciation.includes(query)) ||
+               w.meaning.includes(query);
+      });
+
+      document.getElementById('table-count-label').textContent = filtered.length;
+
+      filtered.forEach((item, idx) => {
+        const tr = document.createElement('tr');
+        tr.className = 'hover:bg-blue-50/40 transition';
+        tr.innerHTML = `
+          <td class="py-3 px-4 text-center font-semibold text-slate-400 text-xs">${idx + 1}</td>
+          <td class="py-3 px-4 font-bold text-slate-800 text-base">${item.word}</td>
+          <td class="py-3 px-4 text-indigo-600 font-medium">${item.pronunciation ? '[' + item.pronunciation + ']' : '-'}</td>
+          <td class="py-3 px-4 text-slate-600 font-medium">${item.meaning}</td>
+          <td class="py-3 px-4 text-center">
+            <button onclick="speakText('${item.word.replace(/'/g, "\\'")}', '${currentCategory.lang}')" class="p-2 hover:bg-blue-100 rounded-xl text-blue-600 transition" title="ฟังเสียง">
+              <i data-lucide="volume-2" class="w-4 h-4"></i>
+            </button>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      lucide.createIcons();
+    }
+
+    function filterVocabTable() {
+      renderTable();
+    }
+  </script>
+</body>
+</html>
