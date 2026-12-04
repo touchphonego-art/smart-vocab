@@ -1,0 +1,2113 @@
+// ============================================================================
+// SmartVocab Application Logic (Optimized for Stylus, Mobile & Desktop)
+// ============================================================================
+
+// --- Application State ---
+let currentCategory = null;
+let activeWords = [];
+let activeTab = 'dictation';
+let speechRate = 1.0;
+let autoSpeak = true;
+let dictationInputMode = 'pen'; // 'pen' | 'keyboard'
+
+// Mode-specific state
+let dictationIndex = 0;
+let dictationScore = { correct: 0, wrong: 0 };
+let currentDictationWord = null;
+let dictationAdvanceTimer = null;
+let speakTimer = null;
+
+let cardIndex = 0;
+let cardFlipped = false;
+
+let quizIndex = 0;
+let quizScore = 0;
+let quizQuestions = [];
+let currentQuizWord = null;
+let quizDirection = 'word_to_meaning'; // 'word_to_meaning' | 'meaning_to_word'
+
+// Connect (โยงเส้น) state
+let connectPairs = [];
+let connectLeftItems = [];
+let connectRightItems = [];
+let connectLinks = []; // [{ leftId, rightId }]
+let connectSelected = null; // { side: 'left'|'right', id: number }
+let connectDragState = null;
+let connectChecked = false;
+let connectTotalScore = 0;
+
+// Picture Fill (เติมคำใต้ภาพ) state
+let pictureItems = [];
+let pictureBank = [];
+let pictureSlots = [null, null, null, null];
+let pictureFocusedSlot = 0;
+let pictureChecked = false;
+let pictureScore = 0;
+
+// Tile Matching state
+let matchingCards = [];
+let selectedMatching = [];
+let matchedPairs = 0;
+
+// Cached TTS Voices
+const cachedVoices = { en: null, th: null };
+
+// Inline SVG Icon Cache (avoids full-DOM lucide.createIcons() scans on re-renders)
+const SPEAKER_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5 pointer-events-none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+const TABLE_SPEAKER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 pointer-events-none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+
+// --- Pure Utility Helpers ---
+function shuffleArray(list) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function debounce(fn, delay) {
+  let timer = null;
+  return function (...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), delay);
+  };
+}
+
+function prepareVocabIndex() {
+  if (!window.VOCAB_DATA || !Array.isArray(VOCAB_DATA.categories)) return;
+  VOCAB_DATA.categories.forEach(cat => {
+    cat.words.forEach((w, idx) => {
+      w._idStr = String(w.id !== undefined ? w.id : idx + 1);
+      w._wordLower = (w.word || '').toLowerCase();
+      w._pronLower = (w.pronunciation || '').toLowerCase();
+      w._meaningLower = (w.meaning || '').toLowerCase();
+    });
+  });
+}
+
+function searchVocabWords(words, rawQuery) {
+  const raw = (rawQuery || '').trim();
+  const query = raw.toLowerCase();
+  const cleanNum = raw.replace(/[^0-9]/g, '');
+  const isPureNumber = /^[#№\s]*(?:no\.?|ลำดับที่?|ข้อที่?)?\s*(\d+)\s*$/i.test(raw);
+
+  let results = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const orderStr = String(i + 1);
+    const idStr = w._idStr || String(w.id !== undefined ? w.id : i + 1);
+
+    if (!query) {
+      results.push({ word: w, originalIndex: i, idStr });
+      continue;
+    }
+
+    let matched = false;
+    if (isPureNumber && cleanNum) {
+      matched = idStr === cleanNum || orderStr === cleanNum || idStr.startsWith(cleanNum);
+    } else {
+      matched =
+        (cleanNum && (idStr === cleanNum || orderStr === cleanNum)) ||
+        idStr.includes(query) ||
+        (w._wordLower || w.word.toLowerCase()).includes(query) ||
+        (w._pronLower || '').includes(query) ||
+        (w._meaningLower || w.meaning.toLowerCase()).includes(query);
+    }
+
+    if (matched) {
+      results.push({ word: w, originalIndex: i, idStr });
+    }
+  }
+
+  if (isPureNumber && cleanNum) {
+    results.sort((a, b) => {
+      if (a.idStr === cleanNum && b.idStr !== cleanNum) return -1;
+      if (a.idStr !== cleanNum && b.idStr === cleanNum) return 1;
+      return (a.word.id || 0) - (b.word.id || 0);
+    });
+  }
+
+  return results;
+}
+
+// ============================================================================
+// Two-Layer Handwriting Canvas Engine (O(1) Stroke Rendering & Non-Destructive Eraser)
+// ============================================================================
+const CanvasManager = {
+  guideCanvas: null,
+  guideCtx: null,
+  canvas: null,
+  ctx: null,
+  drawing: false,
+  strokes: [],
+  currentStroke: null,
+  color: '#1e293b',
+  size: 4,
+  isEraser: false,
+  showGhostGuide: false,
+  dpr: 1,
+  lastWidth: 0,
+  lastHeight: 0,
+
+  init() {
+    this.guideCanvas = document.getElementById('guide-canvas');
+    this.canvas = document.getElementById('handwriting-canvas');
+    if (!this.canvas) return;
+
+    this.ctx = this.canvas.getContext('2d', { desynchronized: true });
+    this.guideCtx = this.guideCanvas ? this.guideCanvas.getContext('2d') : null;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+
+    this.resize(true);
+
+    this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
+    this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
+    this.canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
+    this.canvas.addEventListener('pointercancel', (e) => this.onPointerUp(e));
+    this.canvas.addEventListener('pointerleave', (e) => this.onPointerUp(e));
+  },
+
+  resize(force = false) {
+    if (!this.canvas || !this.canvas.parentElement) return;
+    const rect = this.canvas.parentElement.getBoundingClientRect();
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    if (width === 0 || height === 0) return;
+    if (!force && width === this.lastWidth && height === this.lastHeight) return;
+
+    this.lastWidth = width;
+    this.lastHeight = height;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+
+    const setupLayer = (el, ctx) => {
+      if (!el || !ctx) return;
+      el.width = Math.round(width * this.dpr);
+      el.height = Math.round(height * this.dpr);
+      el.style.width = `${width}px`;
+      el.style.height = `${height}px`;
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    };
+
+    setupLayer(this.guideCanvas, this.guideCtx);
+    setupLayer(this.canvas, this.ctx);
+
+    this.redrawGuide();
+    this.redrawInk();
+  },
+
+  getPointFromEvent(e, rect) {
+    let pressure = e.pressure;
+    if (pressure === 0 || pressure === undefined || Number.isNaN(pressure)) {
+      pressure = 0.5;
+    }
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+      pressure
+    };
+  },
+
+  onPointerDown(e) {
+    if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch (_) {}
+
+    this.drawing = true;
+    const rect = this.canvas.getBoundingClientRect();
+    const pt = this.getPointFromEvent(e, rect);
+    this.currentStroke = {
+      color: this.color,
+      size: this.isEraser ? this.size * 5 : this.size,
+      isEraser: this.isEraser,
+      points: [pt]
+    };
+    this.strokes.push(this.currentStroke);
+    this.drawDot(this.currentStroke, pt);
+  },
+
+  onPointerMove(e) {
+    if (!this.drawing || !this.currentStroke) return;
+    e.preventDefault();
+    const rect = this.canvas.getBoundingClientRect();
+    const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+    const sourceEvents = events.length > 0 ? events : [e];
+
+    for (let i = 0; i < sourceEvents.length; i++) {
+      const pt = this.getPointFromEvent(sourceEvents[i], rect);
+      const pts = this.currentStroke.points;
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.75) continue;
+      pts.push(pt);
+      this.drawSegment(this.currentStroke, pts.length - 1);
+    }
+  },
+
+  onPointerUp(e) {
+    if (!this.drawing) return;
+    this.drawing = false;
+    this.currentStroke = null;
+    try {
+      this.canvas.releasePointerCapture(e.pointerId);
+    } catch (_) {}
+  },
+
+  drawDot(stroke, pt) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
+    ctx.fillStyle = stroke.isEraser ? 'rgba(0,0,0,1)' : stroke.color;
+    const radius = stroke.isEraser
+      ? stroke.size / 2
+      : Math.max(1, (stroke.size * (0.6 + pt.pressure * 0.8)) / 2);
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  },
+
+  drawSegment(stroke, endIdx) {
+    const pts = stroke.points;
+    if (endIdx < 1) return;
+    const ctx = this.ctx;
+    const p1 = pts[endIdx - 1];
+    const p2 = pts[endIdx];
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
+    ctx.strokeStyle = stroke.isEraser ? 'rgba(0,0,0,1)' : stroke.color;
+
+    if (stroke.isEraser) {
+      ctx.lineWidth = stroke.size;
+    } else {
+      ctx.lineWidth = stroke.size * (0.5 + (p2.pressure || 0.5) * 0.8);
+    }
+
+    ctx.beginPath();
+    if (endIdx >= 2) {
+      const p0 = pts[endIdx - 2];
+      const startX = (p0.x + p1.x) / 2;
+      const startY = (p0.y + p1.y) / 2;
+      const endX = (p1.x + p2.x) / 2;
+      const endY = (p1.y + p2.y) / 2;
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(p1.x, p1.y, endX, endY);
+    } else {
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+    }
+    ctx.stroke();
+    ctx.restore();
+  },
+
+  undo() {
+    if (this.strokes.length > 0) {
+      this.strokes.pop();
+      this.redrawInk();
+      AudioEngine.click();
+    }
+  },
+
+  clear() {
+    this.strokes = [];
+    this.redrawInk();
+  },
+
+  redrawGuide() {
+    const ctx = this.guideCtx || this.ctx;
+    if (!ctx || this.lastWidth === 0 || this.lastHeight === 0) return;
+    const w = this.lastWidth;
+    const h = this.lastHeight;
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.save();
+
+    // Background paper texture
+    ctx.fillStyle = '#fafbfc';
+    ctx.fillRect(0, 0, w, h);
+
+    const midY = h / 2;
+    const lineSpacing = h * 0.22;
+    const topY = midY - lineSpacing;
+    const bottomY = midY + lineSpacing;
+
+    ctx.strokeStyle = '#dbeafe';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(10, topY);
+    ctx.lineTo(w - 10, topY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#93c5fd';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(10, midY);
+    ctx.lineTo(w - 10, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.strokeStyle = '#bfdbfe';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(10, bottomY);
+    ctx.lineTo(w - 10, bottomY);
+    ctx.stroke();
+
+    if (this.showGhostGuide && currentDictationWord) {
+      ctx.font = `bold ${Math.round(h * 0.35)}px 'Prompt', sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(99, 102, 241, 0.25)';
+      ctx.fillText(currentDictationWord.word, w / 2, h / 2);
+      ctx.strokeStyle = 'rgba(99, 102, 241, 0.4)';
+      ctx.lineWidth = 1;
+      ctx.strokeText(currentDictationWord.word, w / 2, h / 2);
+    }
+
+    ctx.restore();
+  },
+
+  redrawInk() {
+    if (!this.ctx || this.lastWidth === 0 || this.lastHeight === 0) return;
+    this.ctx.clearRect(0, 0, this.lastWidth, this.lastHeight);
+
+    for (let s = 0; s < this.strokes.length; s++) {
+      const stroke = this.strokes[s];
+      const pts = stroke.points;
+      if (pts.length === 0) continue;
+      if (pts.length === 1) {
+        this.drawDot(stroke, pts[0]);
+      } else {
+        this.drawDot(stroke, pts[0]);
+        for (let i = 1; i < pts.length; i++) {
+          this.drawSegment(stroke, i);
+        }
+      }
+    }
+  },
+
+  redraw() {
+    this.redrawGuide();
+    this.redrawInk();
+  }
+};
+
+function setPenColor(color, btnEl) {
+  CanvasManager.isEraser = false;
+  CanvasManager.color = color;
+  document.getElementById('eraser-btn')?.classList.remove('bg-amber-100', 'border-amber-300', 'text-amber-800');
+
+  document.querySelectorAll('.pen-color-btn').forEach(btn => {
+    btn.classList.remove('ring-slate-900', 'ring-blue-600', 'ring-rose-600', 'ring-emerald-600');
+    btn.classList.add('ring-transparent');
+  });
+  const targetBtn = btnEl || (typeof event !== 'undefined' && event?.currentTarget);
+  if (targetBtn) {
+    targetBtn.classList.remove('ring-transparent');
+    targetBtn.classList.add('ring-slate-900');
+  }
+  AudioEngine.click();
+}
+
+function setPenSize(size, btnEl) {
+  CanvasManager.size = size;
+  document.querySelectorAll('.pen-size-btn').forEach(btn => {
+    btn.classList.remove('bg-blue-50', 'border-blue-300', 'text-blue-700');
+    btn.classList.add('bg-white', 'text-slate-600');
+  });
+  const targetBtn = btnEl || (typeof event !== 'undefined' && event?.currentTarget);
+  if (targetBtn) {
+    targetBtn.classList.remove('bg-white', 'text-slate-600');
+    targetBtn.classList.add('bg-blue-50', 'border-blue-300', 'text-blue-700');
+  }
+  AudioEngine.click();
+}
+
+function toggleEraser() {
+  CanvasManager.isEraser = !CanvasManager.isEraser;
+  const btn = document.getElementById('eraser-btn');
+  btn?.classList.toggle('bg-amber-100', CanvasManager.isEraser);
+  btn?.classList.toggle('border-amber-300', CanvasManager.isEraser);
+  btn?.classList.toggle('text-amber-800', CanvasManager.isEraser);
+  AudioEngine.click();
+}
+
+function toggleGhostGuide() {
+  CanvasManager.showGhostGuide = !CanvasManager.showGhostGuide;
+  const btn = document.getElementById('overlay-guide-btn');
+  const text = document.getElementById('overlay-guide-text');
+  btn.classList.toggle('bg-indigo-600', CanvasManager.showGhostGuide);
+  btn.classList.toggle('text-white', CanvasManager.showGhostGuide);
+  btn.classList.toggle('bg-indigo-50', !CanvasManager.showGhostGuide);
+  btn.classList.toggle('text-indigo-700', !CanvasManager.showGhostGuide);
+  text.textContent = CanvasManager.showGhostGuide ? 'ซ่อนรอยประเฉลย' : 'ทาบรอยประเฉลย';
+  CanvasManager.redrawGuide();
+  AudioEngine.click();
+}
+
+function undoStroke() {
+  CanvasManager.undo();
+}
+
+function clearCanvas() {
+  CanvasManager.clear();
+  AudioEngine.click();
+}
+
+function setInputMode(mode) {
+  dictationInputMode = mode;
+  const penBtn = document.getElementById('mode-pen-btn');
+  const kbBtn = document.getElementById('mode-keyboard-btn');
+  const penContainer = document.getElementById('pen-input-container');
+  const kbContainer = document.getElementById('keyboard-input-container');
+
+  if (mode === 'pen') {
+    penBtn.classList.add('bg-white', 'text-blue-700', 'shadow-xs');
+    penBtn.classList.remove('text-slate-600');
+    kbBtn.classList.remove('bg-white', 'text-blue-700', 'shadow-xs');
+    kbBtn.classList.add('text-slate-600');
+
+    penContainer.classList.remove('hidden');
+    penContainer.classList.add('flex');
+    kbContainer.classList.add('hidden');
+    kbContainer.classList.remove('flex');
+
+    requestAnimationFrame(() => CanvasManager.resize());
+  } else {
+    kbBtn.classList.add('bg-white', 'text-blue-700', 'shadow-xs');
+    kbBtn.classList.remove('text-slate-600');
+    penBtn.classList.remove('bg-white', 'text-blue-700', 'shadow-xs');
+    penBtn.classList.add('text-slate-600');
+
+    kbContainer.classList.remove('hidden');
+    kbContainer.classList.add('flex');
+    penContainer.classList.add('hidden');
+    penContainer.classList.remove('flex');
+
+    document.getElementById('dictation-input')?.focus();
+  }
+  AudioEngine.click();
+}
+
+// ============================================================================
+// Web Audio Synthesizer & Cached TTS
+// ============================================================================
+const AudioEngine = {
+  ctx: null,
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  },
+  playTone(freq, type, duration, startTime = 0) {
+    this.init();
+    if (!this.ctx) return;
+    try {
+      const now = this.ctx.currentTime + startTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + duration);
+    } catch (_) {}
+  },
+  correct() {
+    this.playTone(523.25, 'sine', 0.15, 0);
+    this.playTone(659.25, 'sine', 0.25, 0.12);
+    this.playTone(783.99, 'sine', 0.35, 0.24);
+  },
+  wrong() {
+    this.playTone(250, 'sawtooth', 0.2, 0);
+    this.playTone(200, 'sawtooth', 0.3, 0.15);
+  },
+  click() {
+    this.playTone(800, 'sine', 0.05, 0);
+  },
+  celebrate() {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => this.playTone(freq, 'triangle', 0.3, idx * 0.12));
+    if (typeof confetti === 'function') {
+      confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
+    }
+  }
+};
+
+function refreshVoiceCache() {
+  if (!('speechSynthesis' in window)) return;
+  const voices = window.speechSynthesis.getVoices();
+  if (voices.length === 0) return;
+
+  cachedVoices.en =
+    voices.find(v => v.lang.startsWith('en') && (v.name.includes('Google') || v.name.includes('Natural') || v.name.includes('David') || v.name.includes('Zira'))) ||
+    voices.find(v => v.lang.startsWith('en')) ||
+    null;
+
+  cachedVoices.th =
+    voices.find(v => v.lang.startsWith('th') || v.name.includes('Thai') || v.name.includes('Premwadee') || v.name.includes('Niwat')) ||
+    null;
+}
+
+function speakText(text, lang) {
+  if (!('speechSynthesis' in window)) {
+    alert('เบราว์เซอร์ของคุณยังไม่รองรับระบบอ่านออกเสียง');
+    return;
+  }
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.rate = speechRate;
+  utterance.lang = lang === 'en' ? 'en-US' : 'th-TH';
+
+  if (!cachedVoices.en && !cachedVoices.th) {
+    refreshVoiceCache();
+  }
+  if (lang === 'en' && cachedVoices.en) utterance.voice = cachedVoices.en;
+  else if (lang === 'th' && cachedVoices.th) utterance.voice = cachedVoices.th;
+
+  window.speechSynthesis.speak(utterance);
+}
+
+function scheduleSpeak(fn, delay = 250) {
+  clearTimeout(speakTimer);
+  speakTimer = setTimeout(fn, delay);
+}
+
+function toggleSpeechSpeed() {
+  if (speechRate === 1.0) speechRate = 0.75;
+  else if (speechRate === 0.75) speechRate = 1.25;
+  else speechRate = 1.0;
+  document.getElementById('speed-label').textContent = `${speechRate}x`;
+  AudioEngine.click();
+}
+
+function toggleAutoSpeak() {
+  autoSpeak = !autoSpeak;
+  const label = document.getElementById('auto-speak-label');
+  label.textContent = autoSpeak ? 'เปิด' : 'ปิด';
+  label.parentElement.classList.toggle('bg-blue-50', autoSpeak);
+  label.parentElement.classList.toggle('text-blue-700', autoSpeak);
+  AudioEngine.click();
+}
+
+// ============================================================================
+// Initialization & Category / Range Filtering
+// ============================================================================
+window.addEventListener('DOMContentLoaded', () => {
+  prepareVocabIndex();
+
+  if ('speechSynthesis' in window) {
+    refreshVoiceCache();
+    window.speechSynthesis.onvoiceschanged = refreshVoiceCache;
+  }
+
+  CanvasManager.init();
+  initCategories();
+
+  if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
+    lucide.createIcons();
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#dictation-search-jump') && !e.target.closest('#dictation-jump-dropdown')) {
+      hideDictationDropdown();
+    }
+  });
+
+  window.addEventListener('resize', debounce(() => {
+    if (activeTab === 'dictation' && dictationInputMode === 'pen') {
+      CanvasManager.resize();
+    } else if (activeTab === 'connect') {
+      redrawConnectLines();
+    }
+  }, 80));
+});
+
+function initCategories() {
+  const select = document.getElementById('category-select');
+  const frag = document.createDocumentFragment();
+  VOCAB_DATA.categories.forEach(cat => {
+    const opt = document.createElement('option');
+    opt.value = cat.id;
+    opt.textContent = cat.title;
+    frag.appendChild(opt);
+  });
+  select.innerHTML = '';
+  select.appendChild(frag);
+
+  currentCategory = VOCAB_DATA.categories[0];
+  populateRanges();
+  applyFilters();
+}
+
+function onCategoryChange() {
+  const catId = document.getElementById('category-select').value;
+  currentCategory = VOCAB_DATA.categories.find(c => c.id === catId);
+  populateRanges();
+  applyFilters();
+}
+
+function populateRanges() {
+  const rangeSelect = document.getElementById('range-select');
+  const frag = document.createDocumentFragment();
+
+  const total = currentCategory.words.length;
+  const step = 25;
+
+  const allOpt = document.createElement('option');
+  allOpt.value = 'all';
+  allOpt.textContent = `ทั้งหมด (${total} คำ)`;
+  frag.appendChild(allOpt);
+
+  if (total > step) {
+    for (let i = 0; i < total; i += step) {
+      const end = Math.min(i + step, total);
+      const opt = document.createElement('option');
+      opt.value = `${i}-${end}`;
+      opt.textContent = `คำที่ ${i + 1} - ${end} (${end - i} คำ)`;
+      frag.appendChild(opt);
+    }
+  }
+
+  rangeSelect.innerHTML = '';
+  rangeSelect.appendChild(frag);
+}
+
+function onRangeChange() {
+  applyFilters();
+}
+
+function applyFilters() {
+  const rangeVal = document.getElementById('range-select').value;
+  if (rangeVal === 'all') {
+    activeWords = [...currentCategory.words];
+  } else {
+    const [start, end] = rangeVal.split('-').map(Number);
+    activeWords = currentCategory.words.slice(start, end);
+  }
+
+  document.getElementById('current-count-num').textContent = activeWords.length;
+  refreshActiveTab();
+  if (activeTab !== 'list') {
+    renderTable();
+  }
+}
+
+function switchTab(tab) {
+  clearTimeout(dictationAdvanceTimer);
+  clearTimeout(speakTimer);
+  activeTab = tab;
+  AudioEngine.click();
+
+  document.querySelectorAll('.mode-tab').forEach(btn => {
+    btn.classList.remove('bg-gradient-to-r', 'from-blue-600', 'to-indigo-600', 'text-white', 'shadow-md', 'shadow-blue-500/20');
+    btn.classList.add('text-slate-600', 'hover:bg-slate-100');
+  });
+
+  const activeBtn = document.getElementById(`tab-${tab}`);
+  if (activeBtn) {
+    activeBtn.classList.remove('text-slate-600', 'hover:bg-slate-100');
+    activeBtn.classList.add('bg-gradient-to-r', 'from-blue-600', 'to-indigo-600', 'text-white', 'shadow-md', 'shadow-blue-500/20');
+  }
+
+  document.querySelectorAll('.mode-content').forEach(el => el.classList.add('hidden'));
+  document.getElementById(`content-${tab}`)?.classList.remove('hidden');
+
+  refreshActiveTab();
+
+  if (tab === 'connect') {
+    requestAnimationFrame(() => redrawConnectLines());
+  } else if (tab === 'dictation' && dictationInputMode === 'pen') {
+    requestAnimationFrame(() => CanvasManager.resize());
+  }
+}
+
+function refreshActiveTab() {
+  if (activeTab === 'dictation') initDictation();
+  else if (activeTab === 'flashcards') initFlashcards();
+  else if (activeTab === 'quiz') initQuiz();
+  else if (activeTab === 'connect') initConnectQuiz();
+  else if (activeTab === 'picture') initPictureQuiz();
+  else if (activeTab === 'matching') startMatchingGame();
+  else if (activeTab === 'list') renderTable();
+}
+
+// ============================================================================
+// MODE 1: เขียนตามคำบอก (Dictation)
+// ============================================================================
+function initDictation() {
+  dictationIndex = 0;
+  dictationScore = { correct: 0, wrong: 0 };
+  document.getElementById('dictation-correct-count').textContent = '0';
+  document.getElementById('dictation-wrong-count').textContent = '0';
+  document.getElementById('dictation-total').textContent = activeWords.length;
+
+  loadDictationQuestion();
+}
+
+function loadDictationQuestion() {
+  clearTimeout(dictationAdvanceTimer);
+  if (activeWords.length === 0) return;
+  currentDictationWord = activeWords[dictationIndex];
+
+  document.getElementById('dictation-index').textContent = dictationIndex + 1;
+  document.getElementById('dictation-progress-bar').style.width = `${((dictationIndex + 1) / activeWords.length) * 100}%`;
+
+  document.getElementById('dictation-hint-meaning').textContent = currentDictationWord.meaning;
+  const extraHint = document.getElementById('dictation-extra-hint');
+  extraHint.classList.add('hidden');
+  extraHint.textContent = '';
+
+  const input = document.getElementById('dictation-input');
+  input.value = '';
+  input.disabled = false;
+  document.getElementById('dictation-submit-btn').classList.remove('hidden');
+  document.getElementById('dictation-next-btn').classList.add('hidden');
+
+  CanvasManager.showGhostGuide = false;
+  CanvasManager.clear();
+  CanvasManager.redrawGuide();
+
+  const overlayBtn = document.getElementById('overlay-guide-btn');
+  overlayBtn.classList.remove('bg-indigo-600', 'text-white');
+  overlayBtn.classList.add('bg-indigo-50', 'text-indigo-700');
+  document.getElementById('overlay-guide-text').textContent = 'ทาบรอยประเฉลย';
+
+  document.getElementById('pen-reveal-btn').classList.remove('hidden');
+  document.getElementById('pen-self-grade-box').classList.add('hidden');
+
+  const feedback = document.getElementById('dictation-feedback');
+  feedback.classList.add('hidden');
+  feedback.className = 'hidden p-4 rounded-2xl text-center text-sm font-semibold transition';
+
+  if (dictationInputMode === 'pen') {
+    requestAnimationFrame(() => CanvasManager.resize());
+  }
+
+  if (autoSpeak) {
+    scheduleSpeak(() => speakCurrentDictation(), 220);
+  }
+}
+
+function speakCurrentDictation() {
+  if (!currentDictationWord) return;
+  speakText(currentDictationWord.word, currentCategory.lang);
+}
+
+function showDictationDropdown() {
+  const query = (document.getElementById('dictation-search-jump')?.value || '').trim();
+  renderDictationDropdown(query);
+}
+
+function hideDictationDropdown() {
+  document.getElementById('dictation-jump-dropdown')?.classList.add('hidden');
+}
+
+function clearDictationSearch() {
+  const input = document.getElementById('dictation-search-jump');
+  if (input) {
+    input.value = '';
+    document.getElementById('dictation-search-clear')?.classList.add('hidden');
+    hideDictationDropdown();
+  }
+}
+
+const debouncedDictationDropdown = debounce((val) => {
+  renderDictationDropdown(val);
+}, 90);
+
+function onDictationSearchInput(val) {
+  const clearBtn = document.getElementById('dictation-search-clear');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !(val || '').trim());
+  debouncedDictationDropdown(val);
+}
+
+function renderDictationDropdown(val) {
+  const dropdown = document.getElementById('dictation-jump-dropdown');
+  if (!dropdown) return;
+
+  const matches = searchVocabWords(activeWords, val);
+  dropdown.innerHTML = '';
+
+  if (matches.length === 0) {
+    dropdown.innerHTML = '<div class="p-4 text-center text-xs text-slate-400">ไม่พบคำศัพท์ที่ตรงกัน</div>';
+    dropdown.classList.remove('hidden');
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  const limit = Math.min(matches.length, 30);
+
+  for (let i = 0; i < limit; i++) {
+    const { word, originalIndex, idStr } = matches[i];
+    const item = document.createElement('div');
+    const isCurrent = originalIndex === dictationIndex;
+    item.dataset.wordIdx = originalIndex;
+    item.className = `p-3 px-4 hover:bg-blue-50 cursor-pointer flex items-center justify-between text-xs sm:text-sm transition ${isCurrent ? 'bg-blue-50/80 font-bold text-blue-700' : 'text-slate-700'}`;
+    item.innerHTML = `
+      <div class="flex items-center gap-2.5">
+        <span class="px-2 py-0.5 rounded-md ${isCurrent ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'} font-bold text-xs">#${escapeHtml(idStr)}</span>
+        <span class="font-bold text-slate-900">${escapeHtml(word.word)}</span>
+        <span class="text-indigo-600 text-xs font-normal">${word.pronunciation ? `[${escapeHtml(word.pronunciation)}]` : ''}</span>
+      </div>
+      <div class="text-slate-500 text-xs truncate max-w-[150px] sm:max-w-[220px]">
+        ${escapeHtml(word.meaning)}
+      </div>
+    `;
+    item.onmousedown = () => jumpToDictationWord(originalIndex);
+    frag.appendChild(item);
+  }
+
+  dropdown.appendChild(frag);
+  dropdown.classList.remove('hidden');
+}
+
+function jumpToDictationWord(idx) {
+  if (idx < 0 || idx >= activeWords.length) return;
+  dictationIndex = idx;
+  hideDictationDropdown();
+  const input = document.getElementById('dictation-search-jump');
+  if (input) input.value = '';
+  document.getElementById('dictation-search-clear')?.classList.add('hidden');
+  loadDictationQuestion();
+  AudioEngine.click();
+}
+
+function prevDictationWord() {
+  if (dictationIndex > 0) {
+    dictationIndex--;
+    loadDictationQuestion();
+    AudioEngine.click();
+  }
+}
+
+function skipNextDictationWord() {
+  if (dictationIndex < activeWords.length - 1) {
+    dictationIndex++;
+    loadDictationQuestion();
+    AudioEngine.click();
+  }
+}
+
+function onDictationSearchKeydown(e) {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const firstItem = document.querySelector('#dictation-jump-dropdown [data-word-idx]');
+    if (firstItem) {
+      jumpToDictationWord(Number(firstItem.dataset.wordIdx));
+    }
+  }
+}
+
+function showDictationHint() {
+  if (!currentDictationWord) return;
+  const hintEl = document.getElementById('dictation-extra-hint');
+  const targetWord = currentDictationWord.word;
+
+  let hintText = `คำอ่าน: [${currentDictationWord.pronunciation}]`;
+  if (currentCategory.lang === 'en') {
+    hintText += ` • ตัวแรก: "${targetWord[0].toUpperCase()}" (${targetWord.length} อักษร)`;
+  } else {
+    hintText += ` • ขึ้นต้นด้วย: "${targetWord[0]}"`;
+  }
+
+  hintEl.textContent = hintText;
+  hintEl.classList.remove('hidden');
+}
+
+function revealPenAnswer() {
+  if (!currentDictationWord) return;
+  AudioEngine.click();
+  CanvasManager.showGhostGuide = true;
+  CanvasManager.redrawGuide();
+
+  const feedback = document.getElementById('dictation-feedback');
+  feedback.classList.remove('hidden');
+  feedback.className = 'p-4 rounded-2xl text-center text-base font-bold bg-indigo-50 text-indigo-900 border border-indigo-200';
+  feedback.innerHTML = `
+    <div class="mb-1">เฉลยตัวสะกดที่ถูกต้อง:</div>
+    <div class="text-3xl font-extrabold text-indigo-700 my-1">${escapeHtml(currentDictationWord.word)}</div>
+    <div class="text-xs text-indigo-500 font-normal">คำอ่าน: [${escapeHtml(currentDictationWord.pronunciation)}] • เทียบกับลายมือของคุณบนกระดานด้านบน แล้วให้คะแนนตนเอง:</div>
+  `;
+
+  document.getElementById('pen-reveal-btn').classList.add('hidden');
+  const gradeBox = document.getElementById('pen-self-grade-box');
+  gradeBox.classList.remove('hidden');
+  gradeBox.classList.add('flex');
+}
+
+function gradePenAnswer(isCorrect) {
+  if (isCorrect) {
+    AudioEngine.correct();
+    dictationScore.correct++;
+    document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
+  } else {
+    AudioEngine.wrong();
+    dictationScore.wrong++;
+    document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
+  }
+  nextDictationWord();
+}
+
+function submitDictation(e) {
+  if (e) e.preventDefault();
+  if (!currentDictationWord) return;
+
+  const input = document.getElementById('dictation-input');
+  const userAns = input.value.trim().toLowerCase();
+  const targetAns = currentDictationWord.word.trim().toLowerCase();
+
+  const feedback = document.getElementById('dictation-feedback');
+  feedback.classList.remove('hidden');
+
+  if (userAns === targetAns) {
+    AudioEngine.correct();
+    dictationScore.correct++;
+    document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
+
+    feedback.className = 'p-4 rounded-2xl text-center text-sm font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+    feedback.innerHTML = `🎉 ยอดเยี่ยมมาก! สะกดถูกต้อง: <span class="font-extrabold text-emerald-900 underline">${escapeHtml(currentDictationWord.word)}</span>`;
+
+    input.disabled = true;
+    document.getElementById('dictation-submit-btn').classList.add('hidden');
+    document.getElementById('dictation-next-btn').classList.remove('hidden');
+    document.getElementById('dictation-next-btn').focus();
+
+    clearTimeout(dictationAdvanceTimer);
+    dictationAdvanceTimer = setTimeout(() => {
+      if (activeTab === 'dictation' && !document.getElementById('dictation-next-btn').classList.contains('hidden')) {
+        nextDictationWord();
+      }
+    }, 1500);
+  } else {
+    AudioEngine.wrong();
+    dictationScore.wrong++;
+    document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
+
+    feedback.className = 'p-4 rounded-2xl text-center text-sm font-semibold bg-rose-50 text-rose-700 border border-rose-200';
+    feedback.innerHTML = `ยังไม่ถูกต้องครับ คำตอบที่ถูกต้องคือ: <span class="font-extrabold text-rose-900 underline text-base ml-1">${escapeHtml(currentDictationWord.word)}</span> (คำอ่าน: ${escapeHtml(currentDictationWord.pronunciation)})`;
+
+    input.disabled = true;
+    document.getElementById('dictation-submit-btn').classList.add('hidden');
+    document.getElementById('dictation-next-btn').classList.remove('hidden');
+    document.getElementById('dictation-next-btn').focus();
+  }
+}
+
+function nextDictationWord() {
+  clearTimeout(dictationAdvanceTimer);
+  dictationIndex++;
+  if (dictationIndex >= activeWords.length) {
+    AudioEngine.celebrate();
+    const feedback = document.getElementById('dictation-feedback');
+    feedback.classList.remove('hidden');
+    feedback.className = 'p-5 rounded-2xl text-center bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 text-blue-900';
+    feedback.innerHTML = `
+      <h4 class="text-xl font-bold mb-1">🎊 ยินดีด้วย! ทำแบบฝึกหัดครบชุดแล้ว</h4>
+      <p class="text-sm">คะแนนที่ได้: ถูกต้อง ${dictationScore.correct} คำ / ผิด ${dictationScore.wrong} คำ</p>
+      <button onclick="resetDictation()" class="mt-3 px-5 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition">ฝึกซ้ำรอบใหม่</button>
+    `;
+    document.getElementById('dictation-submit-btn').classList.add('hidden');
+    document.getElementById('dictation-next-btn').classList.add('hidden');
+    document.getElementById('dictation-input').disabled = true;
+    document.getElementById('pen-reveal-btn').classList.add('hidden');
+    document.getElementById('pen-self-grade-box').classList.add('hidden');
+  } else {
+    loadDictationQuestion();
+  }
+}
+
+function resetDictation() {
+  initDictation();
+}
+
+// ============================================================================
+// MODE 2: บัตรคำศัพท์ (Flashcards)
+// ============================================================================
+function initFlashcards() {
+  cardIndex = 0;
+  cardFlipped = false;
+  document.getElementById('card-total').textContent = activeWords.length;
+  loadCard();
+}
+
+function loadCard() {
+  if (activeWords.length === 0) return;
+  cardFlipped = false;
+  document.getElementById('flashcard-inner').classList.remove('rotate-y-180');
+
+  const wordObj = activeWords[cardIndex];
+  document.getElementById('card-index').textContent = cardIndex + 1;
+  document.getElementById('card-word').textContent = wordObj.word;
+  document.getElementById('card-pronunciation').textContent = wordObj.pronunciation ? `[${wordObj.pronunciation}]` : '';
+  document.getElementById('card-meaning').textContent = wordObj.meaning;
+
+  if (autoSpeak) {
+    scheduleSpeak(() => speakCurrentCard(), 220);
+  }
+}
+
+function flipCard() {
+  cardFlipped = !cardFlipped;
+  AudioEngine.click();
+  document.getElementById('flashcard-inner').classList.toggle('rotate-y-180', cardFlipped);
+}
+
+function speakCurrentCard() {
+  if (!activeWords[cardIndex]) return;
+  speakText(activeWords[cardIndex].word, currentCategory.lang);
+}
+
+function nextCard() {
+  cardIndex = (cardIndex + 1) % activeWords.length;
+  loadCard();
+}
+
+function prevCard() {
+  cardIndex = (cardIndex - 1 + activeWords.length) % activeWords.length;
+  loadCard();
+}
+
+function shuffleCards() {
+  activeWords = shuffleArray(activeWords);
+  cardIndex = 0;
+  AudioEngine.click();
+  loadCard();
+}
+
+function markCardMastered() {
+  AudioEngine.correct();
+  nextCard();
+}
+
+// ============================================================================
+// MODE 3: ข้อสอบตัวเลือก (Multiple Choice Quiz)
+// ============================================================================
+function setQuizDirection(dir) {
+  quizDirection = dir;
+  const w2mBtn = document.getElementById('quiz-dir-w2m');
+  const m2wBtn = document.getElementById('quiz-dir-m2w');
+  if (dir === 'word_to_meaning') {
+    w2mBtn.className = 'flex-1 py-1.5 px-3 rounded-lg bg-white text-purple-700 shadow-xs transition';
+    m2wBtn.className = 'flex-1 py-1.5 px-3 rounded-lg text-slate-500 hover:text-slate-700 transition';
+  } else {
+    m2wBtn.className = 'flex-1 py-1.5 px-3 rounded-lg bg-white text-purple-700 shadow-xs transition';
+    w2mBtn.className = 'flex-1 py-1.5 px-3 rounded-lg text-slate-500 hover:text-slate-700 transition';
+  }
+  AudioEngine.click();
+  initQuiz();
+}
+
+function initQuiz() {
+  quizIndex = 0;
+  quizScore = 0;
+  document.getElementById('quiz-score').textContent = '0';
+
+  const pool = shuffleArray(activeWords);
+  quizQuestions = pool.slice(0, Math.min(15, pool.length));
+  document.getElementById('quiz-total').textContent = quizQuestions.length;
+
+  loadQuizQuestion();
+}
+
+function loadQuizQuestion() {
+  if (quizQuestions.length === 0) return;
+  currentQuizWord = quizQuestions[quizIndex];
+  document.getElementById('quiz-index').textContent = quizIndex + 1;
+
+  const promptLabel = document.getElementById('quiz-prompt-label');
+  const qEl = document.getElementById('quiz-question');
+  if (quizDirection === 'word_to_meaning') {
+    promptLabel.textContent = 'เลือกความหมายของคำว่า';
+    qEl.textContent = currentQuizWord.word;
+  } else {
+    promptLabel.textContent = 'คำศัพท์ใดตรงกับความหมายนี้';
+    qEl.textContent = currentQuizWord.meaning;
+  }
+
+  document.getElementById('quiz-next-btn').classList.add('hidden');
+
+  const distractors = shuffleArray(
+    activeWords.filter(w => w.id !== currentQuizWord.id && w.meaning !== currentQuizWord.meaning)
+  ).slice(0, 3);
+
+  const options = shuffleArray([currentQuizWord, ...distractors]);
+
+  const container = document.getElementById('quiz-options-container');
+  const frag = document.createDocumentFragment();
+
+  options.forEach(opt => {
+    const btn = document.createElement('button');
+    btn.className = 'quiz-opt-btn p-4 rounded-2xl border-2 border-slate-200 hover:border-purple-500 hover:bg-purple-50/50 text-slate-800 font-bold text-sm sm:text-base text-left transition flex items-center justify-between shadow-xs gap-2';
+    btn.dataset.wordId = opt.id;
+    const labelText = quizDirection === 'word_to_meaning' ? opt.meaning : opt.word;
+    btn.innerHTML = `
+      <span>${escapeHtml(labelText)}</span>
+      <span class="opt-icon w-6 h-6 shrink-0 rounded-full border border-slate-300 flex items-center justify-center text-xs font-semibold text-slate-400"></span>
+    `;
+    btn.onclick = () => selectQuizAnswer(opt, btn);
+    frag.appendChild(btn);
+  });
+
+  container.innerHTML = '';
+  container.appendChild(frag);
+
+  if (autoSpeak) {
+    scheduleSpeak(() => speakQuizWord(), 220);
+  }
+}
+
+function speakQuizWord() {
+  if (!currentQuizWord) return;
+  speakText(currentQuizWord.word, currentCategory.lang);
+}
+
+function selectQuizAnswer(chosenOpt, chosenBtn) {
+  const buttons = document.querySelectorAll('.quiz-opt-btn');
+  buttons.forEach(btn => (btn.disabled = true));
+
+  const isCorrect = chosenOpt.id === currentQuizWord.id;
+
+  if (isCorrect) {
+    AudioEngine.correct();
+    quizScore++;
+    document.getElementById('quiz-score').textContent = quizScore;
+    chosenBtn.classList.remove('border-slate-200', 'hover:border-purple-500');
+    chosenBtn.classList.add('border-emerald-500', 'bg-emerald-50', 'text-emerald-800');
+    const icon = chosenBtn.querySelector('.opt-icon');
+    icon.textContent = '✓';
+    icon.classList.add('bg-emerald-500', 'text-white', 'border-emerald-500');
+  } else {
+    AudioEngine.wrong();
+    chosenBtn.classList.remove('border-slate-200', 'hover:border-purple-500');
+    chosenBtn.classList.add('border-rose-500', 'bg-rose-50', 'text-rose-800');
+    const chosenIcon = chosenBtn.querySelector('.opt-icon');
+    chosenIcon.textContent = '✕';
+    chosenIcon.classList.add('bg-rose-500', 'text-white', 'border-rose-500');
+
+    const targetIdStr = String(currentQuizWord.id);
+    buttons.forEach(btn => {
+      if (btn.dataset.wordId === targetIdStr) {
+        btn.classList.add('border-emerald-500', 'bg-emerald-50', 'text-emerald-800');
+        const rightIcon = btn.querySelector('.opt-icon');
+        rightIcon.textContent = '✓';
+        rightIcon.classList.add('bg-emerald-500', 'text-white', 'border-emerald-500');
+      }
+    });
+  }
+
+  const nextBtn = document.getElementById('quiz-next-btn');
+  nextBtn.classList.remove('hidden');
+  nextBtn.focus();
+}
+
+function nextQuizQuestion() {
+  quizIndex++;
+  if (quizIndex >= quizQuestions.length) {
+    AudioEngine.celebrate();
+    document.getElementById('quiz-options-container').innerHTML = `
+      <div class="col-span-full p-6 text-center bg-purple-50 rounded-2xl border border-purple-200">
+        <h4 class="text-xl font-bold text-purple-900 mb-2">🎉 ยอดเยี่ยม! ทำแบบทดสอบครบแล้ว</h4>
+        <p class="text-base text-purple-700 font-semibold mb-4">คะแนนของคุณ: ${quizScore} / ${quizQuestions.length}</p>
+        <button onclick="initQuiz()" class="px-6 py-2.5 bg-purple-600 text-white rounded-xl font-bold hover:bg-purple-700 transition">
+          ทำแบบทดสอบอีกครั้ง
+        </button>
+      </div>
+    `;
+    document.getElementById('quiz-next-btn').classList.add('hidden');
+  } else {
+    loadQuizQuestion();
+  }
+}
+
+// ============================================================================
+// MODE 4: ข้อสอบโยงเส้น (Line-Drawing Matching Exam)
+// ============================================================================
+const CONNECT_LINE_COLORS = ['#4f46e5', '#0284c7', '#9333ea', '#0d9488', '#d97706'];
+
+function initConnectQuiz() {
+  connectLinks = [];
+  connectSelected = null;
+  connectDragState = null;
+  connectChecked = false;
+
+  const shuffled = shuffleArray(activeWords);
+  const picked = [];
+  const seenMeanings = new Set();
+  const seenWords = new Set();
+
+  for (let i = 0; i < shuffled.length; i++) {
+    const item = shuffled[i];
+    const lw = item._wordLower || item.word.toLowerCase();
+    if (!seenMeanings.has(item.meaning) && !seenWords.has(lw)) {
+      picked.push(item);
+      seenMeanings.add(item.meaning);
+      seenWords.add(lw);
+    }
+    if (picked.length === 5) break;
+  }
+
+  connectPairs = picked;
+  connectLeftItems = shuffleArray(picked);
+  connectRightItems = shuffleArray(picked);
+
+  document.getElementById('connect-total-count').textContent = connectPairs.length;
+  document.getElementById('connect-linked-count').textContent = '0';
+
+  const badge = document.getElementById('connect-score-badge');
+  badge.classList.add('hidden');
+  badge.textContent = '';
+
+  const checkBtn = document.getElementById('connect-check-btn');
+  checkBtn.classList.remove('hidden');
+  checkBtn.disabled = true;
+  document.getElementById('connect-next-btn').classList.add('hidden');
+
+  renderConnectBoard();
+}
+
+function renderConnectBoard() {
+  const leftCol = document.getElementById('connect-left-col');
+  const rightCol = document.getElementById('connect-right-col');
+  const leftFrag = document.createDocumentFragment();
+  const rightFrag = document.createDocumentFragment();
+
+  connectLeftItems.forEach((item, idx) => {
+    const node = document.createElement('div');
+    node.className = 'connect-node relative bg-white border-2 border-slate-200 hover:border-indigo-400 rounded-2xl p-3 sm:p-3.5 pr-6 flex items-center justify-between gap-2 shadow-xs cursor-pointer transition select-none';
+    node.dataset.connectSide = 'left';
+    node.dataset.connectId = item.id;
+    node.dataset.colorIdx = idx;
+
+    node.innerHTML = `
+      <div class="flex items-center gap-2 min-w-0">
+        <button type="button"
+          class="connect-speak-btn w-7 h-7 shrink-0 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-600 flex items-center justify-center transition"
+          title="ฟังเสียง">
+          ${SPEAKER_ICON_SVG}
+        </button>
+        <span class="font-bold text-slate-800 text-sm sm:text-base truncate">${escapeHtml(item.word)}</span>
+      </div>
+      <span class="connect-dot absolute -right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-white border-4 border-indigo-400 shadow-xs transition"></span>
+    `;
+
+    const speakBtn = node.querySelector('.connect-speak-btn');
+    speakBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    speakBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      speakText(item.word, currentCategory.lang);
+    });
+
+    node.addEventListener('pointerdown', (e) => onConnectPointerDown(e, 'left', item.id));
+    leftFrag.appendChild(node);
+  });
+
+  connectRightItems.forEach((item) => {
+    const node = document.createElement('div');
+    node.className = 'connect-node relative bg-white border-2 border-slate-200 hover:border-indigo-400 rounded-2xl p-3 sm:p-3.5 pl-6 flex items-center justify-between gap-2 shadow-xs cursor-pointer transition select-none';
+    node.dataset.connectSide = 'right';
+    node.dataset.connectId = item.id;
+    node.innerHTML = `
+      <span class="connect-dot absolute -left-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-white border-4 border-slate-300 shadow-xs transition"></span>
+      <span class="font-semibold text-slate-700 text-xs sm:text-sm leading-snug">${escapeHtml(item.meaning)}</span>
+    `;
+    node.addEventListener('pointerdown', (e) => onConnectPointerDown(e, 'right', item.id));
+    rightFrag.appendChild(node);
+  });
+
+  leftCol.innerHTML = '';
+  rightCol.innerHTML = '';
+  leftCol.appendChild(leftFrag);
+  rightCol.appendChild(rightFrag);
+
+  updateConnectNodeStyles();
+  requestAnimationFrame(() => redrawConnectLines());
+}
+
+function getConnectDotCenter(side, id, stageRect) {
+  const stage = document.getElementById('connect-stage');
+  const dot = stage?.querySelector(`[data-connect-side="${side}"][data-connect-id="${id}"] .connect-dot`);
+  if (!stage || !dot) return null;
+  const sRect = stageRect || stage.getBoundingClientRect();
+  const dotRect = dot.getBoundingClientRect();
+  return {
+    x: dotRect.left + dotRect.width / 2 - sRect.left,
+    y: dotRect.top + dotRect.height / 2 - sRect.top
+  };
+}
+
+function makeBezierPath(x1, y1, x2, y2) {
+  const dx = Math.max(Math.abs(x2 - x1) * 0.45, 36);
+  const c1x = x1 <= x2 ? x1 + dx : x1 - dx;
+  const c2x = x1 <= x2 ? x2 - dx : x2 + dx;
+  return `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+}
+
+function onConnectPointerDown(e, side, id) {
+  if (connectChecked) return;
+  if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+  e.preventDefault();
+
+  const stage = document.getElementById('connect-stage');
+  const stageRect = stage.getBoundingClientRect();
+  const startPos = getConnectDotCenter(side, id, stageRect);
+  if (!startPos) return;
+
+  connectDragState = {
+    side,
+    id,
+    startX: e.clientX,
+    startY: e.clientY,
+    dotX: startPos.x,
+    dotY: startPos.y,
+    stageRect,
+    moved: false
+  };
+
+  window.addEventListener('pointermove', onConnectPointerMove);
+  window.addEventListener('pointerup', onConnectPointerUp);
+  window.addEventListener('pointercancel', onConnectPointerUp);
+}
+
+function onConnectPointerMove(e) {
+  if (!connectDragState) return;
+  if (!connectDragState.moved) {
+    if (Math.hypot(e.clientX - connectDragState.startX, e.clientY - connectDragState.startY) < 8) {
+      return;
+    }
+    connectDragState.moved = true;
+  }
+
+  const sRect = connectDragState.stageRect;
+  redrawConnectLines({
+    x1: connectDragState.dotX,
+    y1: connectDragState.dotY,
+    x2: e.clientX - sRect.left,
+    y2: e.clientY - sRect.top
+  });
+}
+
+function onConnectPointerUp(e) {
+  window.removeEventListener('pointermove', onConnectPointerMove);
+  window.removeEventListener('pointerup', onConnectPointerUp);
+  window.removeEventListener('pointercancel', onConnectPointerUp);
+
+  if (!connectDragState) return;
+  const drag = connectDragState;
+  connectDragState = null;
+
+  if (drag.moved) {
+    const targetEl = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-connect-side]');
+    if (targetEl) {
+      const targetSide = targetEl.dataset.connectSide;
+      const targetId = Number(targetEl.dataset.connectId);
+      if (targetSide !== drag.side) {
+        addConnectLink(
+          drag.side === 'left' ? drag.id : targetId,
+          drag.side === 'right' ? drag.id : targetId
+        );
+        connectSelected = null;
+      }
+    }
+    redrawConnectLines();
+    updateConnectNodeStyles();
+  } else {
+    handleConnectTap(drag.side, drag.id);
+  }
+}
+
+function handleConnectTap(side, id) {
+  AudioEngine.click();
+
+  if (connectSelected && connectSelected.side !== side) {
+    addConnectLink(
+      side === 'left' ? id : connectSelected.id,
+      side === 'right' ? id : connectSelected.id
+    );
+    connectSelected = null;
+  } else if (connectSelected && connectSelected.side === side && connectSelected.id === id) {
+    connectSelected = null;
+  } else {
+    const existingIdx = connectLinks.findIndex(l => (side === 'left' ? l.leftId === id : l.rightId === id));
+    if (existingIdx !== -1 && !connectSelected) {
+      connectLinks.splice(existingIdx, 1);
+      updateConnectCountUI();
+    }
+    connectSelected = { side, id };
+  }
+
+  updateConnectNodeStyles();
+  redrawConnectLines();
+}
+
+function addConnectLink(leftId, rightId) {
+  AudioEngine.click();
+  connectLinks = connectLinks.filter(l => l.leftId !== leftId && l.rightId !== rightId);
+  connectLinks.push({ leftId, rightId });
+  updateConnectCountUI();
+}
+
+function clearConnectLines() {
+  if (connectChecked) {
+    initConnectQuiz();
+    return;
+  }
+  connectLinks = [];
+  connectSelected = null;
+  AudioEngine.click();
+  updateConnectCountUI();
+  updateConnectNodeStyles();
+  redrawConnectLines();
+}
+
+function updateConnectCountUI() {
+  document.getElementById('connect-linked-count').textContent = connectLinks.length;
+  document.getElementById('connect-check-btn').disabled = connectLinks.length === 0;
+}
+
+function updateConnectNodeStyles() {
+  const nodes = document.querySelectorAll('#connect-stage [data-connect-side]');
+  nodes.forEach(node => {
+    const side = node.dataset.connectSide;
+    const id = Number(node.dataset.connectId);
+    const dot = node.querySelector('.connect-dot');
+
+    node.classList.remove(
+      'border-indigo-500', 'bg-indigo-50/70', 'ring-2', 'ring-indigo-400',
+      'border-emerald-500', 'bg-emerald-50', 'border-rose-500', 'bg-rose-50', 'border-slate-200', 'bg-indigo-50/40'
+    );
+    dot.classList.remove('border-indigo-600', 'bg-indigo-600', 'border-emerald-500', 'bg-emerald-500', 'border-rose-500', 'bg-rose-500', 'border-indigo-400', 'border-slate-300');
+
+    const link = connectLinks.find(l => (side === 'left' ? l.leftId === id : l.rightId === id));
+    const isSelected = connectSelected && connectSelected.side === side && connectSelected.id === id;
+
+    if (connectChecked && link) {
+      const ok = link.leftId === link.rightId;
+      node.classList.add(ok ? 'border-emerald-500' : 'border-rose-500', ok ? 'bg-emerald-50' : 'bg-rose-50');
+      dot.classList.add(ok ? 'border-emerald-500' : 'border-rose-500', ok ? 'bg-emerald-500' : 'bg-rose-500');
+    } else if (connectChecked && !link) {
+      node.classList.add('border-rose-500', 'bg-rose-50');
+      dot.classList.add('border-rose-500');
+    } else if (isSelected) {
+      node.classList.add('border-indigo-500', 'bg-indigo-50/70', 'ring-2', 'ring-indigo-400');
+      dot.classList.add('border-indigo-600', 'bg-indigo-600');
+    } else if (link) {
+      node.classList.add('border-indigo-500', 'bg-indigo-50/40');
+      dot.classList.add('border-indigo-600', 'bg-indigo-600');
+    } else {
+      node.classList.add('border-slate-200');
+      dot.classList.add(side === 'left' ? 'border-indigo-400' : 'border-slate-300');
+    }
+  });
+}
+
+function redrawConnectLines(previewLine = null) {
+  const stage = document.getElementById('connect-stage');
+  const svg = document.getElementById('connect-svg');
+  if (!stage || !svg) return;
+
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.width === 0) return;
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const frag = document.createDocumentFragment();
+
+  connectLinks.forEach((link, idx) => {
+    const p1 = getConnectDotCenter('left', link.leftId, stageRect);
+    const p2 = getConnectDotCenter('right', link.rightId, stageRect);
+    if (!p1 || !p2) return;
+
+    let stroke = CONNECT_LINE_COLORS[idx % CONNECT_LINE_COLORS.length];
+    if (connectChecked) {
+      stroke = link.leftId === link.rightId ? '#10b981' : '#f43f5e';
+    }
+
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', makeBezierPath(p1.x, p1.y, p2.x, p2.y));
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', stroke);
+    path.setAttribute('stroke-width', '4');
+    path.setAttribute('stroke-linecap', 'round');
+    frag.appendChild(path);
+
+    if (connectChecked) {
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const badgeCircle = document.createElementNS(svgNS, 'circle');
+      badgeCircle.setAttribute('cx', midX);
+      badgeCircle.setAttribute('cy', midY);
+      badgeCircle.setAttribute('r', '11');
+      badgeCircle.setAttribute('fill', stroke);
+      frag.appendChild(badgeCircle);
+
+      const label = document.createElementNS(svgNS, 'text');
+      label.setAttribute('x', midX);
+      label.setAttribute('y', midY + 4);
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('fill', '#ffffff');
+      label.setAttribute('font-size', '12');
+      label.setAttribute('font-weight', 'bold');
+      label.textContent = link.leftId === link.rightId ? '✓' : '✕';
+      frag.appendChild(label);
+    }
+  });
+
+  if (previewLine) {
+    const preview = document.createElementNS(svgNS, 'path');
+    preview.setAttribute('d', makeBezierPath(previewLine.x1, previewLine.y1, previewLine.x2, previewLine.y2));
+    preview.setAttribute('fill', 'none');
+    preview.setAttribute('stroke', '#6366f1');
+    preview.setAttribute('stroke-width', '3.5');
+    preview.setAttribute('stroke-dasharray', '7 6');
+    preview.setAttribute('stroke-linecap', 'round');
+    frag.appendChild(preview);
+  }
+
+  svg.innerHTML = '';
+  svg.appendChild(frag);
+}
+
+function checkConnectAnswers() {
+  if (connectChecked || connectLinks.length === 0) return;
+  connectChecked = true;
+  connectSelected = null;
+
+  let correctCount = 0;
+  connectLinks.forEach(l => {
+    if (l.leftId === l.rightId) correctCount++;
+  });
+
+  connectTotalScore += correctCount;
+  document.getElementById('connect-total-score').textContent = connectTotalScore;
+
+  const badge = document.getElementById('connect-score-badge');
+  badge.classList.remove('hidden', 'bg-emerald-100', 'text-emerald-800', 'bg-amber-100', 'text-amber-800');
+  if (correctCount === connectPairs.length) {
+    badge.classList.add('bg-emerald-100', 'text-emerald-800');
+    badge.textContent = `🎉 ถูกต้องทั้งหมด ${correctCount} / ${connectPairs.length} คู่!`;
+    AudioEngine.celebrate();
+  } else {
+    badge.classList.add('bg-amber-100', 'text-amber-800');
+    badge.textContent = `ได้ ${correctCount} / ${connectPairs.length} คู่`;
+    if (correctCount > 0) AudioEngine.correct();
+    else AudioEngine.wrong();
+  }
+
+  document.getElementById('connect-check-btn').classList.add('hidden');
+  document.getElementById('connect-next-btn').classList.remove('hidden');
+
+  updateConnectNodeStyles();
+  redrawConnectLines();
+}
+
+// ============================================================================
+// MODE 5: ข้อสอบเลือกคำมาเติมใต้ภาพ (Picture-Word Fill Exam)
+// ============================================================================
+const EMOJI_VISUALS = {
+  'pencil': '✏️', 'pen': '🖊️', 'bag': '🎒', 'book': '📖', 'chair': '🪑',
+  'ruler': '📏', 'map': '🗺️', 'marker': '🖍️', 'globe': '🌍', 'wastebasket': '🗑️',
+  'poster': '🖼️', 'crayon': '🖍️', 'notebook': '📓', 'video game': '🎮', 'cd': '💿',
+  'cell phone': '📱', 'computer': '💻', 'box': '📦', 'clock': '🕰️', 'sock': '🧦',
+  'lock': '🔒', 'net': '🥅', 'jug': '🫗', 'rug': '🧶', 'fan': '🪭', 'van': '🚐',
+  'can': '🥫', 'pan': '🍳', 'door': '🚪', 'toy': '🧸', 'cap': '🧢', 'hat': '👒',
+  'mat': '🧘', 'coat': '🧥', 'yo-yo': '🪀', 'baseball': '⚾', 'kite': '🪁', 'car': '🚗',
+  'robot': '🤖', 'bicycle': '🚲', 'puzzle': '🧩', 'doll': '🪆', 'bed': '🛏️',
+  'picture': '🖼️', 'umbrella': '☂️', 'cup': '☕', 'tub': '🛁', 'pot': '🍲',
+  'bird': '🐦', 'cat': '🐱', 'bat': '🦇', 'fox': '🦊', 'hen': '🐔', 'bug': '🐛',
+  'cow': '🐄', 'goat': '🐐', 'duck': '🦆', 'tiger': '🐯', 'egg': '🥚', 'flower': '🌸',
+  'tree': '🌳', 'cloud': '☁️', 'puddle': '💧', 'sunny': '☀️', 'rainy': '🌧️',
+  'windy': '💨', 'cloudy': '⛅', 'snowy': '❄️', 'fish': '🐟', 'chicken': '🐓',
+  'octopus': '🐙', 'dog': '🐶', 'rabbit': '🐰', 'frog': '🐸', 'turtle': '🐢',
+  'monkey': '🐒', 'lion': '🦁', 'bear': '🐻', 'giraffe': '🦒', 'elephant': '🐘',
+  'spider': '🕷️', 'snake': '🐍', 'kangaroo': '🦘',
+  'peach': '🍑', 'apple': '🍎', 'banana': '🍌', 'soda': '🥤', 'milkshake': '🥤',
+  'cookie': '🍪', 'sandwich': '🥪', 'salad': '🥗', 'pizza': '🍕', 'bread': '🍞',
+  'rice': '🍚', 'milk': '🥛', 'cake': '🎂', 'ice cream': '🍦',
+  'boy': '👦', 'girl': '👧', 'man': '👨', 'men': '👨‍👨‍👦', 'baby': '👶',
+  'grandmother': '👵', 'grandfather': '👴', 'mother': '👩', 'father': '👨',
+  'sister': '👧', 'brother': '👦', 'friend': '🧑‍🤝‍🧑', 'ball': '⚽',
+  'walk': '🚶', 'read': '📖', 'write': '✍️', 'jump': '🤸', 'fly': '🦅',
+  'eat': '🍽️', 'drink': '🥤', 'wash': '🧼', 'brush': '🪥', 'kick': '🦵',
+  'bookshelf': '📚', 'dangerous': '⚠️', 'breakfast': '🍳', 'lunch': '🍱', 'dinner': '🍽️',
+  'english': '🇬🇧', 'math': '➗', 'science': '🔬', 'exercise': '🏃', 'countryside': '🏞️',
+  'living room': '🛋️', 'kitchen': '🍳', 'bathroom': '🚿', 'bedroom': '🛏️',
+  'fridge': '🧊', 'bathtub': '🛁', 'sofa': '🛋️', 'garden': '🌷', 'nature': '🌿',
+  'winter': '⛄', 'spring': '🌸', 'autumn': '🍂', 'summer': '☀️', 'children': '🧒',
+  'forest': '🌲', 'open': '🔓', 'close': '🔒',
+  'กา': '🐦‍⬛', 'ไก่': '🐔', 'ขา': '🦵', 'งู': '🐍', 'จมูก': '👃', 'ฉลาม': '🦈',
+  'ช้าง': '🐘', 'เต่า': '🐢', 'ถุง': '🛍️', 'ทอง': '🪙', 'ธง': '🚩', 'ธูป': '🪔',
+  'นอน': '😴', 'นม': '🥛', 'เนื้อ': '🥩', 'นก': '🐦', 'หน้า': '😊', 'น้ำ': '💧',
+  'บิน': '🕊️', 'ใบบัว': '🪷', 'ปลา': '🐟', 'แปรง': '🪥', 'กระป๋อง': '🥫',
+  'กระโปรง': '👗', 'กระทะ': '🍳', 'กางเกง': '👖', 'กีฬา': '🏅', 'ก้อนหิน': '🪨',
+  'กุหลาบ': '🌹', 'กระเป๋า': '👜', 'กางร่ม': '☂️', 'ไข่เจียว': '🍳', 'ข้าวสวย': '🍚',
+  'ครอบครัว': '👨‍👩‍👧‍👦', 'เครื่องบิน': '✈️', 'เจดีย์': '🛕', 'แจกัน': '🏺',
+  'จิงโจ้': '🦘', 'จรวด': '🚀', 'ฉีดยา': '💉', 'ชาวนา': '🧑‍🌾', 'ดวงดาว': '⭐',
+  'ดื่มนม': '🥛', 'ดินสอ': '✏️', 'ตำรวจ': '👮', 'ตุ๊กตา': '🧸', 'แตงโม': '🍉',
+  'ถ้วยชาม': '🥣', 'ถุงผ้า': '🛍️', 'ทะเล': '🌊', 'ทหาร': '🪖', 'ทุ่งนา': '🌾',
+  'ธงชาติ': '🇹🇭', 'นาฬิกา': '⏰', 'น้ำพริก': '🌶️', 'โบกมือ': '👋', 'ปิ่นโต': '🍱',
+  'แปรงฟัน': '🪥', 'ปรบมือ': '👏', 'ผูกโบ': '🎀', 'ผู้หญิง': '👩', 'ผักบุ้ง': '🥬',
+  'ฝนตก': '🌧️', 'พวงมาลัย': '💐', 'ฟุตบอล': '⚽', 'ภูเขา': '🏔️', 'ม้าโยก': '🐴',
+  'แม่เหล็ก': '🧲', 'รีดผ้า': '👔', 'ร้องไห้': '😢', 'โรงเรียน': '🏫', 'รั้วบ้าน': '🏡',
+  'รังผึ้ง': '🐝', 'รองเท้า': '👟', 'ร้องเพลง': '🎤', 'ล้างจาน': '🍽️', 'แลบลิ้น': '😛',
+  'ลูกโป่ง': '🎈', 'วาดรูป': '🎨', 'แสงแดด': '☀️', 'สวัสดี': '🙏', 'หัวใจ': '❤️',
+  'หนังสือ': '📚', 'หุ่นยนต์': '🤖', 'อาบน้ำ': '🚿', 'องุ่น': '🍇', 'ดอก': '🌸',
+  'เด็ก': '🧒', 'เดิน': '🚶', 'ตา': '👁️', 'เตาไฟ': '🔥', 'กระดิ่ง': '🔔',
+  'ทุเรียน': '🍈', 'มังคุด': '🟣', 'จิ้งจก': '🦎'
+};
+
+const COLOR_VISUALS = {
+  'yellow': '#facc15', 'blue': '#2563eb', 'red': '#ef4444', 'green': '#22c55e',
+  'purple': '#9333ea', 'orange': '#f97316', 'brown': '#92400e', 'pink': '#ec4899',
+  'black': '#1e293b', 'white': '#ffffff', 'gray': '#94a3b8', 'สีเขียว': '#22c55e'
+};
+
+const NUMBER_VISUALS = {
+  'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+  'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
+  'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15,
+  'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19, 'twenty': 20,
+  'เก้า': 9, 'เลขหนึ่ง': 1
+};
+
+const SHAPE_VISUALS = {
+  'triangle': '<svg viewBox="0 0 100 100" class="w-20 h-20"><polygon points="50,12 88,84 12,84" fill="#6366f1" stroke="#312e81" stroke-width="4" stroke-linejoin="round"/></svg>',
+  'square': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="16" y="16" width="68" height="68" rx="6" fill="#0ea5e9" stroke="#0c4a6e" stroke-width="4"/></svg>',
+  'circle': '<svg viewBox="0 0 100 100" class="w-20 h-20"><circle cx="50" cy="50" r="36" fill="#f43f5e" stroke="#881337" stroke-width="4"/></svg>',
+  'round': '<svg viewBox="0 0 100 100" class="w-20 h-20"><circle cx="50" cy="50" r="36" fill="#ec4899" stroke="#831843" stroke-width="4"/></svg>',
+  'วงกลม': '<svg viewBox="0 0 100 100" class="w-20 h-20"><circle cx="50" cy="50" r="36" fill="#14b8a6" stroke="#134e4a" stroke-width="4"/></svg>',
+  'star': '<svg viewBox="0 0 100 100" class="w-20 h-20"><polygon points="50,10 61,37 90,39 67,58 75,87 50,71 25,87 33,58 10,39 39,37" fill="#facc15" stroke="#a16207" stroke-width="4" stroke-linejoin="round"/></svg>',
+  'heart': '<svg viewBox="0 0 100 100" class="w-20 h-20"><path d="M50 84 C20 62 12 44 12 31 C12 19 22 12 33 12 C42 12 48 18 50 23 C52 18 58 12 67 12 C78 12 88 19 88 31 C88 44 80 62 50 84 Z" fill="#ef4444" stroke="#7f1d1d" stroke-width="4"/></svg>',
+  'oval': '<svg viewBox="0 0 100 100" class="w-20 h-20"><ellipse cx="50" cy="50" rx="40" ry="26" fill="#10b981" stroke="#064e3b" stroke-width="4"/></svg>',
+  'rectangle': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="10" y="25" width="80" height="50" rx="5" fill="#f97316" stroke="#7c2d12" stroke-width="4"/></svg>',
+  'diamond': '<svg viewBox="0 0 100 100" class="w-20 h-20"><polygon points="50,10 86,50 50,90 14,50" fill="#a855f7" stroke="#581c87" stroke-width="4" stroke-linejoin="round"/></svg>',
+  'eraser': '<svg viewBox="0 0 100 100" class="w-20 h-20"><g transform="rotate(-18 50 50)"><rect x="18" y="32" width="44" height="36" rx="5" fill="#f472b6" stroke="#831843" stroke-width="3.5"/><rect x="52" y="32" width="30" height="36" rx="5" fill="#60a5fa" stroke="#1e3a8a" stroke-width="3.5"/></g></svg>',
+  'desk': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="15" y="32" width="70" height="10" rx="3" fill="#d97706" stroke="#78350f" stroke-width="3"/><rect x="22" y="42" width="8" height="38" fill="#b45309" stroke="#78350f" stroke-width="2.5"/><rect x="70" y="42" width="8" height="38" fill="#b45309" stroke="#78350f" stroke-width="2.5"/><rect x="30" y="42" width="40" height="14" fill="#fbbf24" stroke="#78350f" stroke-width="2.5"/></svg>',
+  'table': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="12" y="34" width="76" height="10" rx="4" fill="#a16207" stroke="#451a03" stroke-width="3"/><line x1="22" y1="44" x2="22" y2="80" stroke="#451a03" stroke-width="6" stroke-linecap="round"/><line x1="78" y1="44" x2="78" y2="80" stroke="#451a03" stroke-width="6" stroke-linecap="round"/></svg>',
+  'board': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="10" y="20" width="80" height="54" rx="5" fill="#15803d" stroke="#854d0e" stroke-width="5"/><line x1="25" y1="74" x2="20" y2="88" stroke="#854d0e" stroke-width="4" stroke-linecap="round"/><line x1="75" y1="74" x2="80" y2="88" stroke="#854d0e" stroke-width="4" stroke-linecap="round"/></svg>'
+};
+
+function renderColorSwatch(hex) {
+  const stroke = hex.toLowerCase() === '#ffffff' ? '#cbd5e1' : 'rgba(15,23,42,0.18)';
+  return `<svg viewBox="0 0 100 100" class="w-20 h-20 drop-shadow-xs"><path d="M50 12 C68 32 82 48 82 64 C82 80 68 90 50 90 C32 90 18 80 18 64 C18 48 32 32 50 12 Z" fill="${hex}" stroke="${stroke}" stroke-width="4"/><path d="M36 58 C36 68 42 74 48 76" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="4" stroke-linecap="round"/></svg>`;
+}
+
+function getWordVisual(item) {
+  const key = (item._wordLower || item.word || '').trim();
+  if (key === 'orange') {
+    return item.meaning && item.meaning.includes('สี')
+      ? renderColorSwatch(COLOR_VISUALS.orange)
+      : '<div class="text-6xl leading-none select-none">🍊</div>';
+  }
+  if (SHAPE_VISUALS[key]) return SHAPE_VISUALS[key];
+  if (COLOR_VISUALS[key]) return renderColorSwatch(COLOR_VISUALS[key]);
+  if (NUMBER_VISUALS[key] !== undefined) {
+    const num = NUMBER_VISUALS[key];
+    const dots = num > 0 && num <= 10
+      ? `<div class="flex flex-wrap justify-center gap-1 mt-1 max-w-[90px]">${'<span class="w-2.5 h-2.5 rounded-full bg-teal-500"></span>'.repeat(num)}</div>`
+      : '';
+    return `<div class="flex flex-col items-center justify-center"><span class="text-4xl font-black text-teal-700 bg-teal-50 border-2 border-teal-200 px-4 py-1.5 rounded-2xl shadow-xs">${num}</span>${dots}</div>`;
+  }
+  if (EMOJI_VISUALS[key]) {
+    return `<div class="text-6xl leading-none select-none">${EMOJI_VISUALS[key]}</div>`;
+  }
+  return null;
+}
+
+function initPictureQuiz() {
+  pictureChecked = false;
+  pictureFocusedSlot = 0;
+
+  const noteEl = document.getElementById('picture-pool-note');
+  const resultEl = document.getElementById('picture-round-result');
+  resultEl.classList.add('hidden');
+  resultEl.textContent = '';
+
+  const checkBtn = document.getElementById('picture-check-btn');
+  checkBtn.classList.remove('hidden');
+  checkBtn.disabled = true;
+  document.getElementById('picture-next-btn').classList.add('hidden');
+
+  let visualPool = activeWords.filter(w => getWordVisual(w) !== null);
+  let usedFallback = false;
+
+  if (visualPool.length < 4 && currentCategory) {
+    usedFallback = true;
+    const seenIds = new Set(visualPool.map(w => w.id));
+    const extraFromCat = currentCategory.words.filter(w => !seenIds.has(w.id) && getWordVisual(w) !== null);
+    visualPool = [...visualPool, ...extraFromCat];
+  }
+
+  noteEl.classList.toggle('hidden', !usedFallback);
+
+  const shuffledTargets = shuffleArray(visualPool);
+  const picked = [];
+  const seenWordStr = new Set();
+
+  for (let i = 0; i < shuffledTargets.length; i++) {
+    const item = shuffledTargets[i];
+    const lw = item._wordLower || item.word.toLowerCase();
+    if (!seenWordStr.has(lw)) {
+      picked.push(item);
+      seenWordStr.add(lw);
+    }
+    if (picked.length === 4) break;
+  }
+
+  pictureItems = picked;
+  pictureSlots = new Array(pictureItems.length).fill(null);
+
+  const distractors = [];
+  for (let i = 0; i < shuffledTargets.length; i++) {
+    const item = shuffledTargets[i];
+    const lw = item._wordLower || item.word.toLowerCase();
+    if (!seenWordStr.has(lw)) {
+      distractors.push(item);
+      seenWordStr.add(lw);
+    }
+    if (distractors.length === 2) break;
+  }
+
+  pictureBank = shuffleArray([...pictureItems, ...distractors]).map((item, idx) => ({
+    uid: `bank_${idx}_${item.id}`,
+    id: item.id,
+    word: item.word
+  }));
+
+  document.getElementById('picture-total-count').textContent = pictureItems.length;
+  renderPictureQuiz();
+}
+
+function renderPictureQuiz() {
+  const grid = document.getElementById('picture-cards-grid');
+  const bankEl = document.getElementById('picture-word-bank');
+  const gridFrag = document.createDocumentFragment();
+  const bankFrag = document.createDocumentFragment();
+
+  const bankByUid = new Map(pictureBank.map(b => [b.uid, b]));
+  let filledCount = 0;
+
+  pictureItems.forEach((item, slotIdx) => {
+    const placedUid = pictureSlots[slotIdx];
+    const placedChip = placedUid ? bankByUid.get(placedUid) : null;
+    if (placedChip) filledCount++;
+
+    const isFocused = !pictureChecked && pictureFocusedSlot === slotIdx;
+    const isCorrect = pictureChecked && placedChip && placedChip.id === item.id;
+    const isWrong = pictureChecked && (!placedChip || placedChip.id !== item.id);
+
+    const card = document.createElement('div');
+    card.className = `rounded-2xl border-2 p-3.5 flex flex-col gap-3 transition ${
+      isCorrect ? 'border-emerald-500 bg-emerald-50/50' :
+      isWrong ? 'border-rose-400 bg-rose-50/40' :
+      isFocused ? 'border-teal-500 bg-teal-50/30 shadow-sm' :
+      'border-slate-200 bg-white'
+    }`;
+
+    card.ondragover = (e) => {
+      if (!pictureChecked) e.preventDefault();
+    };
+    card.ondrop = (e) => {
+      if (pictureChecked) return;
+      e.preventDefault();
+      const uid = e.dataTransfer.getData('text/plain');
+      if (uid) placeWordInSlot(uid, slotIdx);
+    };
+
+    const visualHtml = getWordVisual(item) || '<span class="text-4xl">🖼️</span>';
+    const slotHtml = placedChip
+      ? `
+        <button type="button" onclick="onPictureSlotClick(${slotIdx})"
+          class="w-full py-2.5 px-3 rounded-xl font-bold text-sm sm:text-base flex items-center justify-between gap-2 transition ${
+            isCorrect ? 'bg-emerald-600 text-white' :
+            isWrong ? 'bg-rose-600 text-white' :
+            'bg-teal-600 hover:bg-teal-700 text-white shadow-xs'
+          }">
+          <span class="truncate mx-auto">${escapeHtml(placedChip.word)}</span>
+          <span>${!pictureChecked || isWrong ? '✕' : '✓'}</span>
+        </button>
+      `
+      : `
+        <button type="button" onclick="onPictureSlotClick(${slotIdx})"
+          class="w-full py-2.5 px-3 rounded-xl border-2 border-dashed text-xs font-semibold transition ${
+            isFocused
+              ? 'border-teal-500 bg-teal-50 text-teal-700'
+              : 'border-slate-300 bg-slate-50 text-slate-400 hover:border-teal-400'
+          }">
+          ${isFocused ? 'กำลังเลือกช่องนี้ — แตะคำด้านล่าง' : 'แตะเลือกช่องนี้'}
+        </button>
+      `;
+
+    const answerRevealHtml = pictureChecked
+      ? `
+        <div class="text-xs text-center pt-0.5 flex items-center justify-center gap-1.5 ${isCorrect ? 'text-emerald-700' : 'text-rose-700'} font-semibold">
+          <span>${isWrong ? `เฉลย: <b>${escapeHtml(item.word)}</b>` : escapeHtml(item.meaning)}</span>
+          <button type="button" class="pic-speak-btn p-1 rounded-lg bg-white/80 hover:bg-white text-blue-600 border border-slate-200 transition" title="ฟังเสียง">
+            ${SPEAKER_ICON_SVG}
+          </button>
+        </div>
+      `
+      : '';
+
+    card.innerHTML = `
+      <div class="flex items-center justify-between text-[11px] font-bold text-slate-400">
+        <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">ภาพที่ ${slotIdx + 1}</span>
+        ${isFocused ? '<span class="text-teal-600">● รอเติมคำ</span>' : ''}
+      </div>
+      <div class="h-28 sm:h-32 rounded-xl bg-gradient-to-br from-slate-50 to-teal-50/40 border border-slate-100 flex items-center justify-center p-2">
+        ${visualHtml}
+      </div>
+      ${slotHtml}
+      ${answerRevealHtml}
+    `;
+
+    const speakBtn = card.querySelector('.pic-speak-btn');
+    if (speakBtn) {
+      speakBtn.addEventListener('click', () => speakText(item.word, currentCategory.lang));
+    }
+
+    gridFrag.appendChild(card);
+  });
+
+  const usedUids = new Set(pictureSlots.filter(Boolean));
+  pictureBank.forEach((chip) => {
+    const isUsed = usedUids.has(chip.uid);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.disabled = isUsed || pictureChecked;
+    btn.draggable = !isUsed && !pictureChecked;
+    btn.className = `px-4 py-2.5 rounded-xl font-bold text-sm sm:text-base border-2 transition ${
+      isUsed
+        ? 'border-slate-200 bg-slate-100 text-slate-300 cursor-default'
+        : 'border-teal-200 bg-white hover:border-teal-500 hover:bg-teal-50 text-slate-800 shadow-xs active:scale-95 cursor-pointer'
+    }`;
+    btn.textContent = chip.word;
+    btn.onclick = () => onSelectWordBankChip(chip);
+    btn.ondragstart = (e) => e.dataTransfer.setData('text/plain', chip.uid);
+    bankFrag.appendChild(btn);
+  });
+
+  grid.innerHTML = '';
+  bankEl.innerHTML = '';
+  grid.appendChild(gridFrag);
+  bankEl.appendChild(bankFrag);
+
+  document.getElementById('picture-filled-count').textContent = filledCount;
+  document.getElementById('picture-check-btn').disabled = filledCount < pictureItems.length;
+}
+
+function onPictureSlotClick(slotIdx) {
+  if (pictureChecked) return;
+  AudioEngine.click();
+  if (pictureSlots[slotIdx] !== null) {
+    pictureSlots[slotIdx] = null;
+  }
+  pictureFocusedSlot = slotIdx;
+  renderPictureQuiz();
+}
+
+function onSelectWordBankChip(chip) {
+  if (pictureChecked) return;
+  if (autoSpeak) speakText(chip.word, currentCategory.lang);
+  else AudioEngine.click();
+
+  let targetSlot = pictureFocusedSlot;
+  if (targetSlot === null || targetSlot < 0 || targetSlot >= pictureSlots.length) {
+    targetSlot = pictureSlots.findIndex(s => s === null);
+  }
+  if (targetSlot === -1) return;
+
+  placeWordInSlot(chip.uid, targetSlot);
+}
+
+function placeWordInSlot(uid, slotIdx) {
+  pictureSlots = pictureSlots.map(s => (s === uid ? null : s));
+  pictureSlots[slotIdx] = uid;
+
+  const nextEmpty = pictureSlots.findIndex(s => s === null);
+  pictureFocusedSlot = nextEmpty !== -1 ? nextEmpty : slotIdx;
+  renderPictureQuiz();
+}
+
+function clearPictureSlots() {
+  if (pictureChecked) {
+    initPictureQuiz();
+    return;
+  }
+  pictureSlots = new Array(pictureItems.length).fill(null);
+  pictureFocusedSlot = 0;
+  AudioEngine.click();
+  renderPictureQuiz();
+}
+
+function checkPictureAnswers() {
+  if (pictureChecked) return;
+  pictureChecked = true;
+
+  const bankByUid = new Map(pictureBank.map(b => [b.uid, b]));
+  let roundCorrect = 0;
+  pictureItems.forEach((item, idx) => {
+    const placedUid = pictureSlots[idx];
+    const placedChip = placedUid ? bankByUid.get(placedUid) : null;
+    if (placedChip && placedChip.id === item.id) roundCorrect++;
+  });
+
+  pictureScore += roundCorrect;
+  document.getElementById('picture-score').textContent = pictureScore;
+
+  const resEl = document.getElementById('picture-round-result');
+  resEl.classList.remove('hidden', 'bg-emerald-100', 'text-emerald-800', 'bg-amber-100', 'text-amber-800');
+  if (roundCorrect === pictureItems.length) {
+    resEl.classList.add('bg-emerald-100', 'text-emerald-800');
+    resEl.textContent = `🎉 ถูกต้องครบทั้ง ${roundCorrect} ภาพ!`;
+    AudioEngine.celebrate();
+  } else {
+    resEl.classList.add('bg-amber-100', 'text-amber-800');
+    resEl.textContent = `ถูก ${roundCorrect} / ${pictureItems.length} ภาพ`;
+    if (roundCorrect > 0) AudioEngine.correct();
+    else AudioEngine.wrong();
+  }
+
+  document.getElementById('picture-check-btn').classList.add('hidden');
+  document.getElementById('picture-next-btn').classList.remove('hidden');
+  renderPictureQuiz();
+}
+
+// ============================================================================
+// MODE 6: เกมจับคู่แผ่นป้าย (Tile Matching Game)
+// ============================================================================
+function startMatchingGame() {
+  selectedMatching = [];
+  matchedPairs = 0;
+  document.getElementById('matching-matched-count').textContent = '0';
+
+  const pool = shuffleArray(activeWords).slice(0, 6);
+  document.getElementById('matching-total-pairs').textContent = pool.length;
+
+  const cards = [];
+  pool.forEach(item => {
+    cards.push({ id: item.id, type: 'word', text: item.word, lang: currentCategory.lang });
+    cards.push({ id: item.id, type: 'meaning', text: item.meaning, lang: 'th' });
+  });
+  matchingCards = shuffleArray(cards);
+
+  const grid = document.getElementById('matching-grid');
+  const frag = document.createDocumentFragment();
+
+  matchingCards.forEach((card, index) => {
+    const el = document.createElement('div');
+    el.className = 'matching-tile h-24 p-3 bg-white border-2 border-slate-200 rounded-2xl flex items-center justify-center text-center font-bold text-sm cursor-pointer hover:border-amber-400 hover:shadow-md transition active:scale-95';
+    el.textContent = card.text;
+    el.dataset.index = index;
+    el.onclick = () => onSelectMatchingTile(card, el);
+    frag.appendChild(el);
+  });
+
+  grid.innerHTML = '';
+  grid.appendChild(frag);
+}
+
+function onSelectMatchingTile(card, element) {
+  if (element.classList.contains('matched') || element.classList.contains('selected') || selectedMatching.length >= 2) return;
+
+  AudioEngine.click();
+  if (card.type === 'word') {
+    speakText(card.text, card.lang);
+  }
+
+  element.classList.add('selected', 'border-amber-500', 'bg-amber-50', 'text-amber-900');
+  selectedMatching.push({ card, element });
+
+  if (selectedMatching.length === 2) {
+    const [first, second] = selectedMatching;
+    if (first.card.id === second.card.id && first.card.type !== second.card.type) {
+      AudioEngine.correct();
+      matchedPairs++;
+      document.getElementById('matching-matched-count').textContent = matchedPairs;
+
+      first.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50');
+      second.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50');
+      first.element.classList.add('matched', 'border-emerald-500', 'bg-emerald-100/60', 'text-emerald-800', 'opacity-60', 'cursor-default');
+      second.element.classList.add('matched', 'border-emerald-500', 'bg-emerald-100/60', 'text-emerald-800', 'opacity-60', 'cursor-default');
+
+      selectedMatching = [];
+      if (matchedPairs === matchingCards.length / 2) {
+        AudioEngine.celebrate();
+      }
+    } else {
+      AudioEngine.wrong();
+      first.element.classList.add('border-rose-400', 'bg-rose-50');
+      second.element.classList.add('border-rose-400', 'bg-rose-50');
+
+      setTimeout(() => {
+        first.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50', 'border-rose-400', 'bg-rose-50', 'text-amber-900');
+        second.element.classList.remove('selected', 'border-amber-500', 'bg-amber-50', 'border-rose-400', 'bg-rose-50', 'text-amber-900');
+        selectedMatching = [];
+      }, 600);
+    }
+  }
+}
+
+// ============================================================================
+// MODE 7: ตารางคำศัพท์ทั้งหมด (Full List)
+// ============================================================================
+function renderTable() {
+  const tbody = document.getElementById('vocab-table-body');
+  if (!tbody) return;
+
+  const rawQuery = document.getElementById('vocab-search-input')?.value || '';
+  const filtered = searchVocabWords(activeWords, rawQuery);
+
+  document.getElementById('table-count-label').textContent = filtered.length;
+
+  const frag = document.createDocumentFragment();
+  const lang = currentCategory.lang;
+
+  for (let i = 0; i < filtered.length; i++) {
+    const { word: item, idStr } = filtered[i];
+    const tr = document.createElement('tr');
+    tr.className = 'hover:bg-blue-50/40 transition';
+    tr.innerHTML = `
+      <td class="py-3 px-4 text-center font-bold text-slate-500 text-xs">
+        <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold">#${escapeHtml(idStr)}</span>
+      </td>
+      <td class="py-3 px-4 font-bold text-slate-800 text-base">${escapeHtml(item.word)}</td>
+      <td class="py-3 px-4 text-indigo-600 font-medium">${item.pronunciation ? `[${escapeHtml(item.pronunciation)}]` : '-'}</td>
+      <td class="py-3 px-4 text-slate-600 font-medium">${escapeHtml(item.meaning)}</td>
+      <td class="py-3 px-4 text-center">
+        <button type="button" class="table-speak-btn p-2 hover:bg-blue-100 rounded-xl text-blue-600 transition" title="ฟังเสียง">
+          ${TABLE_SPEAKER_SVG}
+        </button>
+      </td>
+    `;
+    tr.querySelector('.table-speak-btn').addEventListener('click', () => speakText(item.word, lang));
+    frag.appendChild(tr);
+  }
+
+  tbody.innerHTML = '';
+  tbody.appendChild(frag);
+}
+
+const filterVocabTable = debounce(() => {
+  renderTable();
+}, 100);
