@@ -165,6 +165,7 @@ const CanvasManager = {
   canvas: null,
   ctx: null,
   drawing: false,
+  activePointerId: null,
   strokes: [],
   currentStroke: null,
   color: '#1e293b',
@@ -190,7 +191,6 @@ const CanvasManager = {
     this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
     this.canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
     this.canvas.addEventListener('pointercancel', (e) => this.onPointerUp(e));
-    this.canvas.addEventListener('pointerleave', (e) => this.onPointerUp(e));
   },
 
   resize(force = false) {
@@ -235,12 +235,15 @@ const CanvasManager = {
 
   onPointerDown(e) {
     if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+    // Palm rejection: ignore secondary finger/palm touches while actively writing
+    if (this.drawing && this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
     e.preventDefault();
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch (_) {}
 
     this.drawing = true;
+    this.activePointerId = e.pointerId;
     const rect = this.canvas.getBoundingClientRect();
     const pt = this.getPointFromEvent(e, rect);
     this.currentStroke = {
@@ -254,7 +257,7 @@ const CanvasManager = {
   },
 
   onPointerMove(e) {
-    if (!this.drawing || !this.currentStroke) return;
+    if (!this.drawing || !this.currentStroke || e.pointerId !== this.activePointerId) return;
     e.preventDefault();
     const rect = this.canvas.getBoundingClientRect();
     const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
@@ -271,7 +274,7 @@ const CanvasManager = {
   },
 
   onPointerUp(e) {
-    if (!this.drawing) return;
+    if (!this.drawing || (this.activePointerId !== null && e.pointerId !== this.activePointerId)) return;
     if (this.currentStroke && this.currentStroke.points.length >= 2) {
       const pts = this.currentStroke.points;
       const prev = pts[pts.length - 2];
@@ -292,6 +295,7 @@ const CanvasManager = {
       ctx.restore();
     }
     this.drawing = false;
+    this.activePointerId = null;
     this.currentStroke = null;
     try {
       this.canvas.releasePointerCapture(e.pointerId);
@@ -580,12 +584,31 @@ const AudioEngine = {
   click() {
     this.playTone(800, 'sine', 0.05, 0);
   },
+  confettiLoading: false,
+  fireConfetti() {
+    const opts = { particleCount: 80, spread: 70, origin: { y: 0.6 } };
+    if (typeof confetti === 'function') {
+      confetti(opts);
+      return;
+    }
+    if (this.confettiLoading) return;
+    this.confettiLoading = true;
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js';
+    s.async = true;
+    s.onload = () => {
+      this.confettiLoading = false;
+      if (typeof confetti === 'function') confetti(opts);
+    };
+    s.onerror = () => {
+      this.confettiLoading = false;
+    };
+    document.head.appendChild(s);
+  },
   celebrate() {
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => this.playTone(freq, 'triangle', 0.3, idx * 0.12));
-    if (typeof confetti === 'function') {
-      confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-    }
+    this.fireConfetti();
   }
 };
 
@@ -850,10 +873,6 @@ window.addEventListener('DOMContentLoaded', () => {
   CanvasManager.init();
   initCategories();
   populateVoiceSelect();
-
-  if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
-    lucide.createIcons();
-  }
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#dictation-search-jump') && !e.target.closest('#dictation-jump-dropdown')) {

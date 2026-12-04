@@ -10,8 +10,36 @@ html[data-font="mali"] {
 html[data-font="prompt"] {
   --app-font: 'Prompt', sans-serif;
 }
-body, button, input, select, textarea {
+
+html,
+body {
+  overscroll-behavior-y: contain;
+  -webkit-text-size-adjust: 100%;
+}
+
+body,
+button,
+input,
+select,
+textarea {
   font-family: var(--app-font);
+}
+
+button,
+select,
+.matching-tile,
+.connect-node {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Safe-Area Insets for notched phones/tablets */
+.safe-px {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+.safe-pb {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
 }
 
 /* 3D Flip Card Effect */
