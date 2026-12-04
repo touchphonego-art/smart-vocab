@@ -49,8 +49,16 @@ let matchingCards = [];
 let selectedMatching = [];
 let matchedPairs = 0;
 
-// Cached TTS Voices
-const cachedVoices = { en: null, th: null };
+// Cached TTS Voices & Preference
+let voiceGender = 'female'; // 'female' | 'male'
+let selectedVoiceURI = 'auto';
+let availableVoices = [];
+const cachedVoices = {
+  en: { female: null, male: null, any: null },
+  th: { female: null, male: null, any: null }
+};
+const MALE_VOICE_RE = /niwat|pattara|david|mark|guy|ryan|george|daniel|alex|fred|aaron|james|rishi|andrew|brian|christopher|eric|roger|steffan|thomas|liam|william|male|\bman\b|iom|tpd|mtd/i;
+const FEMALE_VOICE_RE = /premwadee|kanya|narisa|achara|zira|aria|jenny|samantha|victoria|karen|susan|hazel|libby|sonia|mia|ava|emma|michelle|clara|female|woman|sfg|tpf|iol/i;
 
 // Inline SVG Icon Cache (avoids full-DOM lucide.createIcons() scans on re-renders)
 const SPEAKER_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5 pointer-events-none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
@@ -164,7 +172,7 @@ const CanvasManager = {
     this.canvas = document.getElementById('handwriting-canvas');
     if (!this.canvas) return;
 
-    this.ctx = this.canvas.getContext('2d', { desynchronized: true });
+    this.ctx = this.canvas.getContext('2d');
     this.guideCtx = this.guideCanvas ? this.guideCanvas.getContext('2d') : null;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
 
@@ -256,6 +264,25 @@ const CanvasManager = {
 
   onPointerUp(e) {
     if (!this.drawing) return;
+    if (this.currentStroke && this.currentStroke.points.length >= 2) {
+      const pts = this.currentStroke.points;
+      const prev = pts[pts.length - 2];
+      const last = pts[pts.length - 1];
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.globalCompositeOperation = this.currentStroke.isEraser ? 'destination-out' : 'source-over';
+      ctx.strokeStyle = this.currentStroke.isEraser ? 'rgba(0,0,0,1)' : this.currentStroke.color;
+      ctx.lineWidth = this.currentStroke.isEraser
+        ? this.currentStroke.size
+        : this.currentStroke.size * (0.5 + (last.pressure || 0.5) * 0.8);
+      ctx.beginPath();
+      ctx.moveTo((prev.x + last.x) / 2, (prev.y + last.y) / 2);
+      ctx.lineTo(last.x, last.y);
+      ctx.stroke();
+      ctx.restore();
+    }
     this.drawing = false;
     this.currentStroke = null;
     try {
@@ -353,12 +380,10 @@ const CanvasManager = {
 
     ctx.strokeStyle = '#93c5fd';
     ctx.lineWidth = 1.2;
-    ctx.setLineDash([6, 6]);
     ctx.beginPath();
     ctx.moveTo(10, midY);
     ctx.lineTo(w - 10, midY);
     ctx.stroke();
-    ctx.setLineDash([]);
 
     ctx.strokeStyle = '#bfdbfe';
     ctx.lineWidth = 2;
@@ -454,7 +479,7 @@ function toggleGhostGuide() {
   btn.classList.toggle('text-white', CanvasManager.showGhostGuide);
   btn.classList.toggle('bg-indigo-50', !CanvasManager.showGhostGuide);
   btn.classList.toggle('text-indigo-700', !CanvasManager.showGhostGuide);
-  text.textContent = CanvasManager.showGhostGuide ? 'ซ่อนรอยประเฉลย' : 'ทาบรอยประเฉลย';
+  text.textContent = CanvasManager.showGhostGuide ? 'ซ่อนตัวอักษรเฉลย' : 'ทาบตัวอักษรเฉลย';
   CanvasManager.redrawGuide();
   AudioEngine.click();
 }
@@ -555,19 +580,178 @@ const AudioEngine = {
   }
 };
 
+function pickBestVoiceForGender(langVoices, targetGender) {
+  if (!langVoices.length) return null;
+  let bestVoice = null;
+  let bestScore = -999;
+
+  langVoices.forEach(v => {
+    const name = v.name || '';
+    const isMale = MALE_VOICE_RE.test(name);
+    const isFemale = FEMALE_VOICE_RE.test(name);
+    const isHighQuality = /natural|online|google/i.test(name);
+
+    let score = isHighQuality ? 2 : 0;
+    if (targetGender === 'male') {
+      if (isMale && !isFemale) score += 10;
+      else if (isFemale) score -= 5;
+    } else {
+      if (isFemale && !isMale) score += 10;
+      else if (isMale) score -= 5;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestVoice = v;
+    }
+  });
+
+  return bestVoice;
+}
+
 function refreshVoiceCache() {
   if (!('speechSynthesis' in window)) return;
   const voices = window.speechSynthesis.getVoices();
   if (voices.length === 0) return;
 
-  cachedVoices.en =
-    voices.find(v => v.lang.startsWith('en') && (v.name.includes('Google') || v.name.includes('Natural') || v.name.includes('David') || v.name.includes('Zira'))) ||
-    voices.find(v => v.lang.startsWith('en')) ||
-    null;
+  availableVoices = voices;
+  const enVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('en'));
+  const thVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('th') || /thai|premwadee|niwat|kanya|pattara/i.test(v.name || ''));
 
-  cachedVoices.th =
-    voices.find(v => v.lang.startsWith('th') || v.name.includes('Thai') || v.name.includes('Premwadee') || v.name.includes('Niwat')) ||
-    null;
+  cachedVoices.en = {
+    female: pickBestVoiceForGender(enVoices, 'female'),
+    male: pickBestVoiceForGender(enVoices, 'male'),
+    any: enVoices[0] || null
+  };
+  cachedVoices.th = {
+    female: pickBestVoiceForGender(thVoices, 'female'),
+    male: pickBestVoiceForGender(thVoices, 'male'),
+    any: thVoices[0] || null
+  };
+
+  populateVoiceSelect();
+}
+
+function populateVoiceSelect() {
+  const select = document.getElementById('voice-specific-select');
+  if (!select) return;
+
+  const lang = currentCategory?.lang || 'en';
+  const langVoices = availableVoices.filter(v =>
+    lang === 'th'
+      ? (v.lang || '').toLowerCase().startsWith('th') || /thai|premwadee|niwat|kanya|pattara/i.test(v.name || '')
+      : (v.lang || '').toLowerCase().startsWith('en')
+  );
+
+  const frag = document.createDocumentFragment();
+  const autoOpt = document.createElement('option');
+  autoOpt.value = 'auto';
+  autoOpt.textContent = `🎙️ เสียง: อัตโนมัติ (${voiceGender === 'male' ? 'ผู้ชาย' : 'ผู้หญิง'})`;
+  frag.appendChild(autoOpt);
+
+  langVoices.forEach(v => {
+    const opt = document.createElement('option');
+    opt.value = v.voiceURI;
+    const tag = MALE_VOICE_RE.test(v.name) ? '👨 ' : (FEMALE_VOICE_RE.test(v.name) ? '👩 ' : '');
+    opt.textContent = `${tag}${v.name}`;
+    frag.appendChild(opt);
+  });
+
+  select.innerHTML = '';
+  select.appendChild(frag);
+  const hasSelected = langVoices.some(v => v.voiceURI === selectedVoiceURI);
+  select.value = hasSelected ? selectedVoiceURI : 'auto';
+}
+
+function updateVoiceGenderUI() {
+  const femaleBtn = document.getElementById('voice-female-btn');
+  const maleBtn = document.getElementById('voice-male-btn');
+  if (!femaleBtn || !maleBtn) return;
+
+  if (voiceGender === 'female') {
+    femaleBtn.className = 'px-2.5 py-1 text-xs font-bold rounded-lg bg-white text-pink-600 shadow-xs transition flex items-center gap-1';
+    maleBtn.className = 'px-2.5 py-1 text-xs font-medium rounded-lg text-slate-600 hover:text-slate-900 transition flex items-center gap-1';
+  } else {
+    maleBtn.className = 'px-2.5 py-1 text-xs font-bold rounded-lg bg-white text-blue-700 shadow-xs transition flex items-center gap-1';
+    femaleBtn.className = 'px-2.5 py-1 text-xs font-medium rounded-lg text-slate-600 hover:text-slate-900 transition flex items-center gap-1';
+  }
+}
+
+function setVoiceGender(gender) {
+  voiceGender = gender === 'male' ? 'male' : 'female';
+  selectedVoiceURI = 'auto';
+  try {
+    localStorage.setItem('smartvocab_voice_gender', voiceGender);
+    localStorage.setItem('smartvocab_voice_uri', 'auto');
+  } catch (_) {}
+
+  updateVoiceGenderUI();
+  populateVoiceSelect();
+  AudioEngine.click();
+
+  const lang = currentCategory?.lang || 'en';
+  const sample = lang === 'th' ? (voiceGender === 'male' ? 'สวัสดีครับ' : 'สวัสดีค่ะ') : 'Hello';
+  speakText(sample, lang);
+}
+
+function onVoiceSelectChange() {
+  const select = document.getElementById('voice-specific-select');
+  if (!select) return;
+  selectedVoiceURI = select.value;
+
+  if (selectedVoiceURI !== 'auto') {
+    const v = availableVoices.find(item => item.voiceURI === selectedVoiceURI);
+    if (v) {
+      if (MALE_VOICE_RE.test(v.name) && !FEMALE_VOICE_RE.test(v.name)) voiceGender = 'male';
+      else if (FEMALE_VOICE_RE.test(v.name) && !MALE_VOICE_RE.test(v.name)) voiceGender = 'female';
+      updateVoiceGenderUI();
+    }
+  }
+
+  try {
+    localStorage.setItem('smartvocab_voice_uri', selectedVoiceURI);
+    localStorage.setItem('smartvocab_voice_gender', voiceGender);
+  } catch (_) {}
+
+  const lang = currentCategory?.lang || 'en';
+  const sample = lang === 'th' ? (voiceGender === 'male' ? 'สวัสดีครับ' : 'สวัสดีค่ะ') : 'Hello';
+  speakText(sample, lang);
+}
+
+function resolveVoiceAndPitch(lang) {
+  if (availableVoices.length === 0) refreshVoiceCache();
+  const bucket = lang === 'en' ? cachedVoices.en : cachedVoices.th;
+
+  if (selectedVoiceURI !== 'auto') {
+    const exact = availableVoices.find(v => v.voiceURI === selectedVoiceURI);
+    const matchesLang = exact && (
+      lang === 'th'
+        ? (exact.lang || '').toLowerCase().startsWith('th') || /thai|premwadee|niwat|kanya|pattara/i.test(exact.name || '')
+        : (exact.lang || '').toLowerCase().startsWith('en')
+    );
+    if (matchesLang) {
+      return { voice: exact, pitch: 1.0 };
+    }
+  }
+
+  const preferred = voiceGender === 'male' ? bucket.male : bucket.female;
+  const voice = preferred || bucket.any;
+
+  // If browser has only a female voice for Thai/English when user chooses male (or vice versa),
+  // shift pitch cleanly so the male/female voice distinction always works on every device.
+  let pitch = 1.0;
+  if (voice) {
+    const isMaleVoice = MALE_VOICE_RE.test(voice.name || '') && !FEMALE_VOICE_RE.test(voice.name || '');
+    const isFemaleVoice = FEMALE_VOICE_RE.test(voice.name || '');
+    if (voiceGender === 'male' && !isMaleVoice) {
+      pitch = 0.72;
+    } else if (voiceGender === 'female' && isMaleVoice && !isFemaleVoice) {
+      pitch = 1.25;
+    }
+  } else if (voiceGender === 'male') {
+    pitch = 0.72;
+  }
+
+  return { voice, pitch };
 }
 
 function speakText(text, lang) {
@@ -580,11 +764,9 @@ function speakText(text, lang) {
   utterance.rate = speechRate;
   utterance.lang = lang === 'en' ? 'en-US' : 'th-TH';
 
-  if (!cachedVoices.en && !cachedVoices.th) {
-    refreshVoiceCache();
-  }
-  if (lang === 'en' && cachedVoices.en) utterance.voice = cachedVoices.en;
-  else if (lang === 'th' && cachedVoices.th) utterance.voice = cachedVoices.th;
+  const { voice, pitch } = resolveVoiceAndPitch(lang);
+  if (voice) utterance.voice = voice;
+  utterance.pitch = pitch;
 
   window.speechSynthesis.speak(utterance);
 }
@@ -617,6 +799,14 @@ function toggleAutoSpeak() {
 window.addEventListener('DOMContentLoaded', () => {
   prepareVocabIndex();
 
+  try {
+    const savedGender = localStorage.getItem('smartvocab_voice_gender');
+    const savedUri = localStorage.getItem('smartvocab_voice_uri');
+    if (savedGender === 'male' || savedGender === 'female') voiceGender = savedGender;
+    if (savedUri) selectedVoiceURI = savedUri;
+  } catch (_) {}
+  updateVoiceGenderUI();
+
   if ('speechSynthesis' in window) {
     refreshVoiceCache();
     window.speechSynthesis.onvoiceschanged = refreshVoiceCache;
@@ -624,6 +814,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
   CanvasManager.init();
   initCategories();
+  populateVoiceSelect();
 
   if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
     lucide.createIcons();
@@ -665,6 +856,7 @@ function onCategoryChange() {
   const catId = document.getElementById('category-select').value;
   currentCategory = VOCAB_DATA.categories.find(c => c.id === catId);
   populateRanges();
+  populateVoiceSelect();
   applyFilters();
 }
 
@@ -792,7 +984,7 @@ function loadDictationQuestion() {
   const overlayBtn = document.getElementById('overlay-guide-btn');
   overlayBtn.classList.remove('bg-indigo-600', 'text-white');
   overlayBtn.classList.add('bg-indigo-50', 'text-indigo-700');
-  document.getElementById('overlay-guide-text').textContent = 'ทาบรอยประเฉลย';
+  document.getElementById('overlay-guide-text').textContent = 'ทาบตัวอักษรเฉลย';
 
   document.getElementById('pen-reveal-btn').classList.remove('hidden');
   document.getElementById('pen-self-grade-box').classList.add('hidden');
@@ -1579,7 +1771,6 @@ function redrawConnectLines(previewLine = null) {
     preview.setAttribute('fill', 'none');
     preview.setAttribute('stroke', '#6366f1');
     preview.setAttribute('stroke-width', '3.5');
-    preview.setAttribute('stroke-dasharray', '7 6');
     preview.setAttribute('stroke-linecap', 'round');
     frag.appendChild(preview);
   }

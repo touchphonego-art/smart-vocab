@@ -80,7 +80,22 @@
       </div>
 
       <!-- Controls & Quick Settings -->
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- Voice Gender Toggle -->
+        <div class="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/80" title="เลือกเพศเสียงอ่าน">
+          <button type="button" id="voice-female-btn" onclick="setVoiceGender('female')" class="px-2.5 py-1 text-xs font-bold rounded-lg bg-white text-pink-600 shadow-xs transition flex items-center gap-1">
+            👩 ผู้หญิง
+          </button>
+          <button type="button" id="voice-male-btn" onclick="setVoiceGender('male')" class="px-2.5 py-1 text-xs font-medium rounded-lg text-slate-600 hover:text-slate-900 transition flex items-center gap-1">
+            👨 ผู้ชาย
+          </button>
+        </div>
+
+        <!-- Specific Voice Selector -->
+        <select id="voice-specific-select" onchange="onVoiceSelectChange()" class="max-w-[170px] px-2.5 py-1.5 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 transition truncate" title="เลือกเสียงพูด">
+          <option value="auto">🎙️ เสียง: อัตโนมัติ</option>
+        </select>
+
         <button id="speed-btn" onclick="toggleSpeechSpeed()" class="px-3 py-1.5 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1.5 transition">
           <i data-lucide="gauge" class="w-3.5 h-3.5 text-blue-600"></i>
           ความเร็ว: <span id="speed-label" class="font-bold text-blue-600">1.0x</span>
@@ -246,8 +261,8 @@
                 <i data-lucide="eraser" class="w-3.5 h-3.5"></i> ยางลบ
               </button>
 
-              <button id="overlay-guide-btn" onclick="toggleGhostGuide()" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center gap-1 transition" title="เปิด/ปิดเส้นประตัวอักษรเฉลยทาบลงบนกระดาน">
-                <i data-lucide="eye" class="w-3.5 h-3.5"></i> <span id="overlay-guide-text">ทาบรอยประเฉลย</span>
+              <button id="overlay-guide-btn" onclick="toggleGhostGuide()" class="px-2.5 py-1 text-xs font-semibold rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center gap-1 transition" title="เปิด/ปิดตัวอักษรเฉลยทาบลงบนกระดาน">
+                <i data-lucide="eye" class="w-3.5 h-3.5"></i> <span id="overlay-guide-text">ทาบตัวอักษรเฉลย</span>
               </button>
 
               <button onclick="undoStroke()" class="p-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition" title="ย้อนกลับ (Undo)">
