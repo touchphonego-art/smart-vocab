@@ -1,4 +1,7 @@
-const CACHE_NAME = 'smartvocab-v5';
+const CACHE_NAME = 'smartvocab-v6';
+const FONT_CACHE_NAME = 'smartvocab-fonts-v1';
+const GOOGLE_FONTS_CSS_URL = 'https://fonts.googleapis.com/css2?family=Andika:wght@400;700&family=Mali:wght@400;600;700&family=Prompt:wght@400;600;700&family=Sarabun:wght@400;600;700;800&display=swap';
+
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -11,16 +14,49 @@ const CORE_ASSETS = [
   './icon-512.png'
 ];
 
+function isFontOrigin(origin) {
+  return origin === 'https://fonts.googleapis.com' || origin === 'https://fonts.gstatic.com';
+}
+
+async function prewarmGoogleFonts() {
+  try {
+    const fontCache = await caches.open(FONT_CACHE_NAME);
+    const cssRes = await fetch(GOOGLE_FONTS_CSS_URL);
+    if (!cssRes || !cssRes.ok) return;
+    await fontCache.put(GOOGLE_FONTS_CSS_URL, cssRes.clone());
+
+    const cssText = await cssRes.text();
+    const urls = [...new Set([...cssText.matchAll(/url\((https:\/\/fonts\.gstatic\.com\/[^)]+)\)/g)].map((m) => m[1]))];
+    await Promise.allSettled(
+      urls.map(async (u) => {
+        const existing = await fontCache.match(u);
+        if (existing) return;
+        const r = await fetch(u);
+        if (r && (r.ok || r.type === 'opaque')) {
+          await fontCache.put(u, r);
+        }
+      })
+    );
+  } catch (_) {}
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(CORE_ASSETS))
+      .then(() => prewarmGoogleFonts())
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== CACHE_NAME && k !== FONT_CACHE_NAME)
+          .map((k) => caches.delete(k))
+      )
     ).then(() => self.clients.claim())
   );
 });
@@ -28,8 +64,35 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
+
+  // Cache-first + background refresh for Google Fonts stylesheets & font files
+  if (isFontOrigin(url.origin)) {
+    event.respondWith(
+      caches.open(FONT_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(event.request);
+        if (cached) {
+          if (url.origin === 'https://fonts.googleapis.com') {
+            fetch(event.request)
+              .then((res) => {
+                if (res && (res.ok || res.type === 'opaque')) cache.put(event.request, res);
+              })
+              .catch(() => {});
+          }
+          return cached;
+        }
+        const res = await fetch(event.request);
+        if (res && (res.ok || res.type === 'opaque')) {
+          await cache.put(event.request, res.clone());
+        }
+        return res;
+      })
+    );
+    return;
+  }
+
   if (url.origin !== location.origin) return;
 
+  // Network-first with cache fallback for same-origin app assets
   event.respondWith(
     fetch(event.request)
       .then((res) => {
