@@ -1,0 +1,19 @@
+{
+  "name": "SmartVocab - คลังคำศัพท์ & เขียนตามคำบอก",
+  "short_name": "SmartVocab",
+  "description": "เว็บแอปฝึกคำศัพท์ไทย-อังกฤษ พร้อมเขียนตามคำบอกด้วยปากกา Stylus บัตรคำ และข้อสอบสำหรับเด็ก ป.1",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "lang": "th",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

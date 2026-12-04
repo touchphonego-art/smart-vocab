@@ -11,11 +11,20 @@ let autoSpeak = true;
 let dictationInputMode = 'pen'; // 'pen' | 'keyboard'
 
 // Mode-specific state
+let dictationWords = [];
 let dictationIndex = 0;
 let dictationScore = { correct: 0, wrong: 0 };
 let currentDictationWord = null;
 let dictationAdvanceTimer = null;
 let speakTimer = null;
+let weakOnlyMode = false;
+
+// Progress Tracking (localStorage)
+const PROGRESS_STORAGE_KEY = 'smartvocab_progress_v1';
+let userProgress = {
+  mastered: {},
+  wrongCounts: {}
+};
 
 let cardIndex = 0;
 let cardFlipped = false;
@@ -852,6 +861,11 @@ function onFontChange() {
 // ============================================================================
 window.addEventListener('DOMContentLoaded', () => {
   prepareVocabIndex();
+  loadUserProgress();
+
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 
   try {
     const savedFont = localStorage.getItem('smartvocab_font');
@@ -909,9 +923,106 @@ function initCategories() {
 function onCategoryChange() {
   const catId = document.getElementById('category-select').value;
   currentCategory = VOCAB_DATA.categories.find(c => c.id === catId);
+  weakOnlyMode = false;
+  updateWeakModeButtonUI();
   populateRanges();
   populateVoiceSelect();
   applyFilters();
+}
+
+function getWordKey(item, catId = currentCategory?.id) {
+  return `${catId || 'default'}:${item.id}`;
+}
+
+function loadUserProgress() {
+  try {
+    const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        userProgress.mastered = parsed.mastered || {};
+        userProgress.wrongCounts = parsed.wrongCounts || {};
+      }
+    }
+  } catch (_) {}
+}
+
+function saveUserProgress() {
+  try {
+    localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(userProgress));
+  } catch (_) {}
+}
+
+function recordWordAttempt(item, isCorrect) {
+  if (!item || !currentCategory) return;
+  const key = getWordKey(item);
+  if (isCorrect) {
+    if (userProgress.wrongCounts[key]) {
+      userProgress.wrongCounts[key]--;
+      if (userProgress.wrongCounts[key] <= 0) {
+        delete userProgress.wrongCounts[key];
+      }
+    }
+  } else {
+    userProgress.wrongCounts[key] = (userProgress.wrongCounts[key] || 0) + 1;
+    delete userProgress.mastered[key];
+  }
+  saveUserProgress();
+  updateProgressBadges();
+}
+
+function updateProgressBadges() {
+  if (!currentCategory) return;
+  let masteredCount = 0;
+  let weakCount = 0;
+  const words = currentCategory.words;
+  for (let i = 0; i < words.length; i++) {
+    const key = getWordKey(words[i]);
+    if (userProgress.mastered[key]) masteredCount++;
+    if (userProgress.wrongCounts[key] > 0) weakCount++;
+  }
+
+  const mEl = document.getElementById('mastered-count-num');
+  const tEl = document.getElementById('mastered-total-num');
+  const wEl = document.getElementById('weak-count-num');
+  const weakBtn = document.getElementById('weak-review-btn');
+
+  if (mEl) mEl.textContent = masteredCount;
+  if (tEl) tEl.textContent = words.length;
+  if (wEl) wEl.textContent = weakCount;
+  if (weakBtn) weakBtn.disabled = weakCount === 0 && !weakOnlyMode;
+}
+
+function updateWeakModeButtonUI() {
+  const btn = document.getElementById('weak-review-btn');
+  if (!btn) return;
+  btn.classList.toggle('bg-rose-600', weakOnlyMode);
+  btn.classList.toggle('text-white', weakOnlyMode);
+  btn.classList.toggle('border-rose-600', weakOnlyMode);
+  btn.classList.toggle('bg-rose-50', !weakOnlyMode);
+  btn.classList.toggle('text-rose-700', !weakOnlyMode);
+  btn.classList.toggle('border-rose-200', !weakOnlyMode);
+}
+
+function toggleWeakWordsMode() {
+  if (!currentCategory) return;
+  const weakWords = currentCategory.words.filter(w => userProgress.wrongCounts[getWordKey(w)] > 0);
+  if (!weakOnlyMode && weakWords.length === 0) return;
+
+  weakOnlyMode = !weakOnlyMode;
+  updateWeakModeButtonUI();
+  AudioEngine.click();
+  applyFilters();
+}
+
+function resetSavedProgress() {
+  if (!confirm('ต้องการล้างสถิติคำที่จำได้แล้วและคำที่ตอบผิดทั้งหมดใช่หรือไม่?')) return;
+  userProgress = { mastered: {}, wrongCounts: {} };
+  weakOnlyMode = false;
+  saveUserProgress();
+  updateWeakModeButtonUI();
+  applyFilters();
+  AudioEngine.click();
 }
 
 function populateRanges() {
@@ -941,19 +1052,34 @@ function populateRanges() {
 }
 
 function onRangeChange() {
+  weakOnlyMode = false;
+  updateWeakModeButtonUI();
   applyFilters();
 }
 
 function applyFilters() {
-  const rangeVal = document.getElementById('range-select').value;
-  if (rangeVal === 'all') {
-    activeWords = [...currentCategory.words];
-  } else {
-    const [start, end] = rangeVal.split('-').map(Number);
-    activeWords = currentCategory.words.slice(start, end);
+  if (weakOnlyMode && currentCategory) {
+    const weakList = currentCategory.words.filter(w => userProgress.wrongCounts[getWordKey(w)] > 0);
+    if (weakList.length > 0) {
+      activeWords = weakList;
+    } else {
+      weakOnlyMode = false;
+      updateWeakModeButtonUI();
+    }
+  }
+
+  if (!weakOnlyMode) {
+    const rangeVal = document.getElementById('range-select').value;
+    if (rangeVal === 'all') {
+      activeWords = [...currentCategory.words];
+    } else {
+      const [start, end] = rangeVal.split('-').map(Number);
+      activeWords = currentCategory.words.slice(start, end);
+    }
   }
 
   document.getElementById('current-count-num').textContent = activeWords.length;
+  updateProgressBadges();
   refreshActiveTab();
   if (activeTab !== 'list') {
     renderTable();
@@ -1003,22 +1129,71 @@ function refreshActiveTab() {
 // MODE 1: เขียนตามคำบอก (Dictation)
 // ============================================================================
 function initDictation() {
+  dictationWords = [...activeWords];
   dictationIndex = 0;
   dictationScore = { correct: 0, wrong: 0 };
   document.getElementById('dictation-correct-count').textContent = '0';
   document.getElementById('dictation-wrong-count').textContent = '0';
-  document.getElementById('dictation-total').textContent = activeWords.length;
+  document.getElementById('dictation-total').textContent = dictationWords.length;
 
   loadDictationQuestion();
 }
 
+function shuffleDictationWords() {
+  if (activeWords.length === 0) return;
+  dictationWords = shuffleArray(activeWords);
+  dictationIndex = 0;
+  AudioEngine.click();
+  loadDictationQuestion();
+}
+
+function downloadHandwritingPNG() {
+  if (!CanvasManager.canvas) return;
+  const srcW = CanvasManager.canvas.width;
+  const srcH = CanvasManager.canvas.height;
+  if (!srcW || !srcH) return;
+
+  const dpr = CanvasManager.dpr || 1;
+  const headerH = Math.round(44 * dpr);
+  const out = document.createElement('canvas');
+  out.width = srcW;
+  out.height = srcH + headerH;
+  const octx = out.getContext('2d');
+
+  octx.fillStyle = '#ffffff';
+  octx.fillRect(0, 0, out.width, out.height);
+
+  // Header strip with prompt word/meaning
+  octx.fillStyle = '#f8fafc';
+  octx.fillRect(0, 0, out.width, headerH);
+  octx.fillStyle = '#1e293b';
+  octx.font = `bold ${Math.round(16 * dpr)}px ${FONT_PRESETS[currentFont] || FONT_PRESETS.sarabun}`;
+  octx.textBaseline = 'middle';
+  const wordLabel = currentDictationWord
+    ? `SmartVocab • ${currentDictationWord.word} (${currentDictationWord.meaning})`
+    : 'SmartVocab Handwriting';
+  octx.fillText(wordLabel, Math.round(16 * dpr), headerH / 2);
+
+  if (CanvasManager.guideCanvas) {
+    octx.drawImage(CanvasManager.guideCanvas, 0, headerH);
+  }
+  octx.drawImage(CanvasManager.canvas, 0, headerH);
+
+  const link = document.createElement('a');
+  const safeName = (currentDictationWord?.word || 'handwriting').replace(/[^a-zA-Z0-9ก-๙_-]+/g, '_');
+  link.download = `SmartVocab-${safeName}.png`;
+  link.href = out.toDataURL('image/png');
+  link.click();
+  AudioEngine.click();
+}
+
 function loadDictationQuestion() {
   clearTimeout(dictationAdvanceTimer);
-  if (activeWords.length === 0) return;
-  currentDictationWord = activeWords[dictationIndex];
+  if (dictationWords.length === 0) return;
+  currentDictationWord = dictationWords[dictationIndex];
 
   document.getElementById('dictation-index').textContent = dictationIndex + 1;
-  document.getElementById('dictation-progress-bar').style.width = `${((dictationIndex + 1) / activeWords.length) * 100}%`;
+  document.getElementById('dictation-progress-bar').style.width = `${((dictationIndex + 1) / dictationWords.length) * 100}%`;
 
   document.getElementById('dictation-hint-meaning').textContent = currentDictationWord.meaning;
   const extraHint = document.getElementById('dictation-extra-hint');
@@ -1093,7 +1268,7 @@ function renderDictationDropdown(val) {
   const dropdown = document.getElementById('dictation-jump-dropdown');
   if (!dropdown) return;
 
-  const matches = searchVocabWords(activeWords, val);
+  const matches = searchVocabWords(dictationWords, val);
   dropdown.innerHTML = '';
 
   if (matches.length === 0) {
@@ -1130,7 +1305,7 @@ function renderDictationDropdown(val) {
 }
 
 function jumpToDictationWord(idx) {
-  if (idx < 0 || idx >= activeWords.length) return;
+  if (idx < 0 || idx >= dictationWords.length) return;
   dictationIndex = idx;
   hideDictationDropdown();
   const input = document.getElementById('dictation-search-jump');
@@ -1149,7 +1324,7 @@ function prevDictationWord() {
 }
 
 function skipNextDictationWord() {
-  if (dictationIndex < activeWords.length - 1) {
+  if (dictationIndex < dictationWords.length - 1) {
     dictationIndex++;
     loadDictationQuestion();
     AudioEngine.click();
@@ -1204,6 +1379,7 @@ function revealPenAnswer() {
 }
 
 function gradePenAnswer(isCorrect) {
+  recordWordAttempt(currentDictationWord, isCorrect);
   if (isCorrect) {
     AudioEngine.correct();
     dictationScore.correct++;
@@ -1227,7 +1403,10 @@ function submitDictation(e) {
   const feedback = document.getElementById('dictation-feedback');
   feedback.classList.remove('hidden');
 
-  if (userAns === targetAns) {
+  const isCorrect = userAns === targetAns;
+  recordWordAttempt(currentDictationWord, isCorrect);
+
+  if (isCorrect) {
     AudioEngine.correct();
     dictationScore.correct++;
     document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
@@ -1264,7 +1443,7 @@ function submitDictation(e) {
 function nextDictationWord() {
   clearTimeout(dictationAdvanceTimer);
   dictationIndex++;
-  if (dictationIndex >= activeWords.length) {
+  if (dictationIndex >= dictationWords.length) {
     AudioEngine.celebrate();
     const feedback = document.getElementById('dictation-feedback');
     feedback.classList.remove('hidden');
@@ -1343,6 +1522,15 @@ function shuffleCards() {
 }
 
 function markCardMastered() {
+  const item = activeWords[cardIndex];
+  if (item && currentCategory) {
+    const key = getWordKey(item);
+    userProgress.mastered[key] = true;
+    delete userProgress.wrongCounts[key];
+    saveUserProgress();
+    updateProgressBadges();
+    if (activeTab !== 'list') renderTable();
+  }
   AudioEngine.correct();
   nextCard();
 }
@@ -1434,6 +1622,7 @@ function selectQuizAnswer(chosenOpt, chosenBtn) {
   buttons.forEach(btn => (btn.disabled = true));
 
   const isCorrect = chosenOpt.id === currentQuizWord.id;
+  recordWordAttempt(currentQuizWord, isCorrect);
 
   if (isCorrect) {
     AudioEngine.correct();
@@ -1839,8 +2028,11 @@ function checkConnectAnswers() {
   connectSelected = null;
 
   let correctCount = 0;
-  connectLinks.forEach(l => {
-    if (l.leftId === l.rightId) correctCount++;
+  const linkMap = new Map(connectLinks.map(l => [l.leftId, l.rightId]));
+  connectPairs.forEach(item => {
+    const isOk = linkMap.get(item.id) === item.id;
+    if (isOk) correctCount++;
+    recordWordAttempt(item, isOk);
   });
 
   connectTotalScore += correctCount;
@@ -1949,7 +2141,17 @@ const SHAPE_VISUALS = {
   'eraser': '<svg viewBox="0 0 100 100" class="w-20 h-20"><g transform="rotate(-18 50 50)"><rect x="18" y="32" width="44" height="36" rx="5" fill="#f472b6" stroke="#831843" stroke-width="3.5"/><rect x="52" y="32" width="30" height="36" rx="5" fill="#60a5fa" stroke="#1e3a8a" stroke-width="3.5"/></g></svg>',
   'desk': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="15" y="32" width="70" height="10" rx="3" fill="#d97706" stroke="#78350f" stroke-width="3"/><rect x="22" y="42" width="8" height="38" fill="#b45309" stroke="#78350f" stroke-width="2.5"/><rect x="70" y="42" width="8" height="38" fill="#b45309" stroke="#78350f" stroke-width="2.5"/><rect x="30" y="42" width="40" height="14" fill="#fbbf24" stroke="#78350f" stroke-width="2.5"/></svg>',
   'table': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="12" y="34" width="76" height="10" rx="4" fill="#a16207" stroke="#451a03" stroke-width="3"/><line x1="22" y1="44" x2="22" y2="80" stroke="#451a03" stroke-width="6" stroke-linecap="round"/><line x1="78" y1="44" x2="78" y2="80" stroke="#451a03" stroke-width="6" stroke-linecap="round"/></svg>',
-  'board': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="10" y="20" width="80" height="54" rx="5" fill="#15803d" stroke="#854d0e" stroke-width="5"/><line x1="25" y1="74" x2="20" y2="88" stroke="#854d0e" stroke-width="4" stroke-linecap="round"/><line x1="75" y1="74" x2="80" y2="88" stroke="#854d0e" stroke-width="4" stroke-linecap="round"/></svg>'
+  'board': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="10" y="20" width="80" height="54" rx="5" fill="#15803d" stroke="#854d0e" stroke-width="5"/><line x1="25" y1="74" x2="20" y2="88" stroke="#854d0e" stroke-width="4" stroke-linecap="round"/><line x1="75" y1="74" x2="80" y2="88" stroke="#854d0e" stroke-width="4" stroke-linecap="round"/></svg>',
+  'pencil case': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="12" y="36" width="76" height="34" rx="10" fill="#38bdf8" stroke="#0369a1" stroke-width="4"/><line x1="14" y1="48" x2="86" y2="48" stroke="#0369a1" stroke-width="3"/><rect x="66" y="43" width="12" height="10" rx="3" fill="#facc15" stroke="#0369a1" stroke-width="2.5"/></svg>',
+  'gate': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="12" y="22" width="10" height="60" rx="2" fill="#94a3b8" stroke="#334155" stroke-width="3"/><rect x="78" y="22" width="10" height="60" rx="2" fill="#94a3b8" stroke="#334155" stroke-width="3"/><rect x="22" y="34" width="56" height="38" fill="#cbd5e1" stroke="#475569" stroke-width="3"/><line x1="36" y1="34" x2="36" y2="72" stroke="#475569" stroke-width="3"/><line x1="50" y1="34" x2="50" y2="72" stroke="#475569" stroke-width="3"/><line x1="64" y1="34" x2="64" y2="72" stroke="#475569" stroke-width="3"/></svg>',
+  'wardrobe': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="20" y="14" width="60" height="72" rx="4" fill="#d97706" stroke="#78350f" stroke-width="4"/><line x1="50" y1="14" x2="50" y2="86" stroke="#78350f" stroke-width="3"/><circle cx="43" cy="50" r="3" fill="#fef3c7"/><circle cx="57" cy="50" r="3" fill="#fef3c7"/></svg>',
+  'top': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="46" y="14" width="8" height="16" rx="3" fill="#475569"/><polygon points="20,34 80,34 50,82" fill="#f43f5e" stroke="#881337" stroke-width="4" stroke-linejoin="round"/><line x1="29" y1="48" x2="71" y2="48" stroke="#fde047" stroke-width="5"/><line x1="50" y1="82" x2="50" y2="90" stroke="#334155" stroke-width="4" stroke-linecap="round"/></svg>',
+  'dot': '<svg viewBox="0 0 100 100" class="w-20 h-20"><circle cx="50" cy="50" r="14" fill="#2563eb"/><circle cx="50" cy="50" r="28" fill="none" stroke="#bfdbfe" stroke-width="3"/></svg>',
+  'กระดุม': '<svg viewBox="0 0 100 100" class="w-20 h-20"><circle cx="50" cy="50" r="34" fill="#f59e0b" stroke="#92400e" stroke-width="4"/><circle cx="50" cy="50" r="24" fill="none" stroke="#fef3c7" stroke-width="2.5"/><circle cx="42" cy="42" r="4" fill="#78350f"/><circle cx="58" cy="42" r="4" fill="#78350f"/><circle cx="42" cy="58" r="4" fill="#78350f"/><circle cx="58" cy="58" r="4" fill="#78350f"/></svg>',
+  'ไม้เอก': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="16" y="16" width="68" height="68" rx="14" fill="#eff6ff" stroke="#3b82f6" stroke-width="4"/><text x="50" y="64" text-anchor="middle" font-size="48" font-weight="bold" fill="#1d4ed8">อ่</text></svg>',
+  'ไม้โท': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="16" y="16" width="68" height="68" rx="14" fill="#f0fdf4" stroke="#22c55e" stroke-width="4"/><text x="50" y="64" text-anchor="middle" font-size="48" font-weight="bold" fill="#15803d">อ้</text></svg>',
+  'ไม้ตรี': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="16" y="16" width="68" height="68" rx="14" fill="#fefce8" stroke="#eab308" stroke-width="4"/><text x="50" y="64" text-anchor="middle" font-size="48" font-weight="bold" fill="#a16207">อ๊</text></svg>',
+  'ไม้จัตวา': '<svg viewBox="0 0 100 100" class="w-20 h-20"><rect x="16" y="16" width="68" height="68" rx="14" fill="#fdf2f8" stroke="#ec4899" stroke-width="4"/><text x="50" y="64" text-anchor="middle" font-size="48" font-weight="bold" fill="#be185d">อ๋</text></svg>'
 };
 
 function renderColorSwatch(hex) {
@@ -2214,7 +2416,9 @@ function checkPictureAnswers() {
   pictureItems.forEach((item, idx) => {
     const placedUid = pictureSlots[idx];
     const placedChip = placedUid ? bankByUid.get(placedUid) : null;
-    if (placedChip && placedChip.id === item.id) roundCorrect++;
+    const isOk = !!(placedChip && placedChip.id === item.id);
+    if (isOk) roundCorrect++;
+    recordWordAttempt(item, isOk);
   });
 
   pictureScore += roundCorrect;
@@ -2330,13 +2534,20 @@ function renderTable() {
 
   for (let i = 0; i < filtered.length; i++) {
     const { word: item, idStr } = filtered[i];
+    const key = getWordKey(item);
+    const isMastered = !!userProgress.mastered[key];
+    const wrongCount = userProgress.wrongCounts[key] || 0;
+    const statusBadge = isMastered
+      ? '<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-100 text-emerald-700">✓ จำได้</span>'
+      : (wrongCount > 0 ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-rose-100 text-rose-700">ผิด ${wrongCount}</span>` : '');
+
     const tr = document.createElement('tr');
     tr.className = 'hover:bg-blue-50/40 transition';
     tr.innerHTML = `
       <td class="py-3 px-4 text-center font-bold text-slate-500 text-xs">
         <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold">#${escapeHtml(idStr)}</span>
       </td>
-      <td class="py-3 px-4 font-bold text-slate-800 text-base">${escapeHtml(item.word)}</td>
+      <td class="py-3 px-4 font-bold text-slate-800 text-base">${escapeHtml(item.word)}${statusBadge}</td>
       <td class="py-3 px-4 text-indigo-600 font-medium">${item.pronunciation ? `[${escapeHtml(item.pronunciation)}]` : '-'}</td>
       <td class="py-3 px-4 text-slate-600 font-medium">${escapeHtml(item.meaning)}</td>
       <td class="py-3 px-4 text-center">
@@ -2356,3 +2567,175 @@ function renderTable() {
 const filterVocabTable = debounce(() => {
   renderTable();
 }, 100);
+
+// ============================================================================
+// Print Worksheet Builder (A4 Printable Handwriting & Exams)
+// ============================================================================
+function openPrintModal() {
+  const modal = document.getElementById('print-modal');
+  const countEl = document.getElementById('print-source-count');
+  if (countEl) countEl.textContent = activeWords.length;
+  modal?.classList.remove('hidden');
+  AudioEngine.click();
+}
+
+function closePrintModal() {
+  document.getElementById('print-modal')?.classList.add('hidden');
+}
+
+function generateAndPrintWorksheet() {
+  const type = document.getElementById('print-type-select')?.value || 'handwriting';
+  const includeKey = !!document.getElementById('print-include-key')?.checked;
+  const printArea = document.getElementById('print-area');
+  if (!printArea || activeWords.length === 0) return;
+
+  const catTitle = escapeHtml(currentCategory?.title || 'SmartVocab');
+  let bodyHtml = '';
+  let keyHtml = '';
+
+  if (type === 'handwriting') {
+    const items = activeWords.slice(0, 12);
+    bodyHtml = `
+      <div class="print-sheet">
+        <h2 class="print-title">ใบงานคัดลายมือ — ${catTitle}</h2>
+        <div class="print-meta">ชื่อ-นามสกุล: _______________________________________ &nbsp; ชั้น: ________ &nbsp; เลขที่: _____</div>
+        <div class="print-list">
+          ${items.map((w, idx) => `
+            <div class="print-trace-row">
+              <div class="print-trace-info">
+                <strong>${idx + 1}.</strong>
+                <span class="print-word">${escapeHtml(w.word)}</span>
+                <span class="print-pron">${w.pronunciation ? `[${escapeHtml(w.pronunciation)}]` : ''}</span>
+                <span class="print-meaning">= ${escapeHtml(w.meaning)}</span>
+              </div>
+              <div class="print-lines-box">
+                <span class="print-ghost-word">${escapeHtml(w.word)}</span>
+                <div class="print-line-top"></div>
+                <div class="print-line-mid"></div>
+                <div class="print-line-bot"></div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  } else if (type === 'connect') {
+    const picked = shuffleArray(activeWords).slice(0, Math.min(8, activeWords.length));
+    const rightShuffled = shuffleArray(picked);
+    bodyHtml = `
+      <div class="print-sheet">
+        <h2 class="print-title">ใบงานข้อสอบโยงเส้นจับคู่ — ${catTitle}</h2>
+        <div class="print-meta">ชื่อ-นามสกุล: _______________________________________ &nbsp; ชั้น: ________ &nbsp; คะแนน: ____ / ${picked.length}</div>
+        <p class="print-instr">คำชี้แจง: ให้นักเรียนโยงเส้นจับคู่คำศัพท์ฝั่งซ้ายกับความหมายฝั่งขวาให้ถูกต้อง</p>
+        <div class="print-connect-grid">
+          <div class="print-connect-col">
+            ${picked.map((w, i) => `
+              <div class="print-connect-item">
+                <span>${i + 1}. <strong>${escapeHtml(w.word)}</strong></span>
+                <span class="print-dot"></span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="print-connect-col">
+            ${rightShuffled.map((w, i) => `
+              <div class="print-connect-item print-connect-right">
+                <span class="print-dot"></span>
+                <span>${String.fromCharCode(65 + i)}. ${escapeHtml(w.meaning)}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+    if (includeKey) {
+      keyHtml = `
+        <div class="print-sheet print-page-break">
+          <h2 class="print-title">เฉลยข้อสอบโยงเส้น — ${catTitle}</h2>
+          <ol class="print-key-list">
+            ${picked.map((w, i) => {
+              const rIdx = rightShuffled.findIndex(r => r.id === w.id);
+              return `<li>ข้อ ${i + 1}. <strong>${escapeHtml(w.word)}</strong> → ${String.fromCharCode(65 + rIdx)}. ${escapeHtml(w.meaning)}</li>`;
+            }).join('')}
+          </ol>
+        </div>
+      `;
+    }
+  } else if (type === 'picture') {
+    let visualPool = activeWords.filter(w => getWordVisual(w) !== null);
+    if (visualPool.length < 4 && currentCategory) {
+      const seen = new Set(visualPool.map(w => w.id));
+      visualPool = [...visualPool, ...currentCategory.words.filter(w => !seen.has(w.id) && getWordVisual(w) !== null)];
+    }
+    const picked = shuffleArray(visualPool).slice(0, Math.min(8, visualPool.length));
+    const wordBank = shuffleArray(picked);
+    bodyHtml = `
+      <div class="print-sheet">
+        <h2 class="print-title">ใบงานข้อสอบเลือกคำมาเติมใต้ภาพ — ${catTitle}</h2>
+        <div class="print-meta">ชื่อ-นามสกุล: _______________________________________ &nbsp; ชั้น: ________ &nbsp; คะแนน: ____ / ${picked.length}</div>
+        <div class="print-word-bank">
+          <strong>คลังคำศัพท์:</strong>
+          ${wordBank.map(w => `<span class="print-bank-chip">${escapeHtml(w.word)}</span>`).join(' ')}
+        </div>
+        <div class="print-picture-grid">
+          ${picked.map((w, i) => `
+            <div class="print-picture-card">
+              <div class="print-pic-num">ข้อ ${i + 1}</div>
+              <div class="print-pic-art">${getWordVisual(w)}</div>
+              <div class="print-pic-blank">_____________________</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+    if (includeKey) {
+      keyHtml = `
+        <div class="print-sheet print-page-break">
+          <h2 class="print-title">เฉลยข้อสอบเติมคำใต้ภาพ — ${catTitle}</h2>
+          <ol class="print-key-list">
+            ${picked.map((w, i) => `<li>ข้อ ${i + 1}. <strong>${escapeHtml(w.word)}</strong> (${escapeHtml(w.meaning)})</li>`).join('')}
+          </ol>
+        </div>
+      `;
+    }
+  } else {
+    const picked = shuffleArray(activeWords).slice(0, Math.min(10, activeWords.length));
+    const choiceLabels = ['ก', 'ข', 'ค', 'ง'];
+    const questionsData = picked.map(q => {
+      const distractors = shuffleArray(activeWords.filter(w => w.id !== q.id && w.meaning !== q.meaning)).slice(0, 3);
+      return { q, opts: shuffleArray([q, ...distractors]) };
+    });
+    bodyHtml = `
+      <div class="print-sheet">
+        <h2 class="print-title">ใบงานข้อสอบ 4 ตัวเลือก — ${catTitle}</h2>
+        <div class="print-meta">ชื่อ-นามสกุล: _______________________________________ &nbsp; ชั้น: ________ &nbsp; คะแนน: ____ / ${picked.length}</div>
+        <div class="print-quiz-list">
+          ${questionsData.map(({ q, opts }, i) => `
+            <div class="print-quiz-item">
+              <div><strong>${i + 1}. ${escapeHtml(q.word)}</strong> หมายถึงข้อใด</div>
+              <div class="print-quiz-opts">
+                ${opts.map((o, oi) => `<span>${choiceLabels[oi]}. ${escapeHtml(o.meaning)}</span>`).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+    if (includeKey) {
+      keyHtml = `
+        <div class="print-sheet print-page-break">
+          <h2 class="print-title">เฉลยข้อสอบ 4 ตัวเลือก — ${catTitle}</h2>
+          <ol class="print-key-list">
+            ${questionsData.map(({ q, opts }, i) => {
+              const ansIdx = opts.findIndex(o => o.id === q.id);
+              return `<li>ข้อ ${i + 1}. <strong>${choiceLabels[ansIdx]}. ${escapeHtml(q.meaning)}</strong> (${escapeHtml(q.word)})</li>`;
+            }).join('')}
+          </ol>
+        </div>
+      `;
+    }
+  }
+
+  printArea.innerHTML = bodyHtml + keyHtml;
+  closePrintModal();
+  setTimeout(() => window.print(), 80);
+}
