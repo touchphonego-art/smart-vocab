@@ -1,3 +1,19 @@
+:root {
+  --app-font: 'Andika', 'Sarabun', sans-serif;
+}
+html[data-font="sarabun"] {
+  --app-font: 'Andika', 'Sarabun', sans-serif;
+}
+html[data-font="mali"] {
+  --app-font: 'Andika', 'Mali', sans-serif;
+}
+html[data-font="prompt"] {
+  --app-font: 'Prompt', sans-serif;
+}
+body, button, input, select, textarea {
+  font-family: var(--app-font);
+}
+
 /* 3D Flip Card Effect */
 .perspective-1000 {
   perspective: 1000px;

@@ -49,6 +49,14 @@ let matchingCards = [];
 let selectedMatching = [];
 let matchedPairs = 0;
 
+// Font Presets (P.1 Friendly Looped Fonts + Modern)
+const FONT_PRESETS = {
+  sarabun: "'Andika', 'Sarabun', sans-serif",
+  mali: "'Andika', 'Mali', sans-serif",
+  prompt: "'Prompt', sans-serif"
+};
+let currentFont = 'sarabun';
+
 // Cached TTS Voices & Preference
 let voiceGender = 'female'; // 'female' | 'male'
 let selectedVoiceURI = 'auto';
@@ -393,7 +401,8 @@ const CanvasManager = {
     ctx.stroke();
 
     if (this.showGhostGuide && currentDictationWord) {
-      ctx.font = `bold ${Math.round(h * 0.35)}px 'Prompt', sans-serif`;
+      const canvasFont = FONT_PRESETS[currentFont] || FONT_PRESETS.sarabun;
+      ctx.font = `bold ${Math.round(h * 0.35)}px ${canvasFont}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = 'rgba(99, 102, 241, 0.25)';
@@ -793,6 +802,28 @@ function toggleAutoSpeak() {
   AudioEngine.click();
 }
 
+function applyFont(fontKey, playSound = false) {
+  currentFont = FONT_PRESETS[fontKey] ? fontKey : 'sarabun';
+  document.documentElement.dataset.font = currentFont;
+  const select = document.getElementById('font-select');
+  if (select) select.value = currentFont;
+  try {
+    localStorage.setItem('smartvocab_font', currentFont);
+  } catch (_) {}
+
+  CanvasManager.redrawGuide();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => CanvasManager.redrawGuide());
+  }
+  if (playSound) AudioEngine.click();
+}
+
+function onFontChange() {
+  const select = document.getElementById('font-select');
+  if (!select) return;
+  applyFont(select.value, true);
+}
+
 // ============================================================================
 // Initialization & Category / Range Filtering
 // ============================================================================
@@ -800,11 +831,15 @@ window.addEventListener('DOMContentLoaded', () => {
   prepareVocabIndex();
 
   try {
+    const savedFont = localStorage.getItem('smartvocab_font');
+    applyFont(savedFont || 'sarabun', false);
     const savedGender = localStorage.getItem('smartvocab_voice_gender');
     const savedUri = localStorage.getItem('smartvocab_voice_uri');
     if (savedGender === 'male' || savedGender === 'female') voiceGender = savedGender;
     if (savedUri) selectedVoiceURI = savedUri;
-  } catch (_) {}
+  } catch (_) {
+    applyFont('sarabun', false);
+  }
   updateVoiceGenderUI();
 
   if ('speechSynthesis' in window) {

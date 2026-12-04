@@ -22,8 +22,16 @@
   <link rel="preload" href="data.js" as="script">
   <link rel="preload" href="app.js" as="script">
 
-  <!-- Google Fonts: Prompt -->
-  <link href="https://fonts.googleapis.com/css2?family=Prompt:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet">
+  <!-- Google Fonts: Andika (EN Literacy), Sarabun & Mali (TH P.1), Prompt -->
+  <link href="https://fonts.googleapis.com/css2?family=Andika:wght@400;700&family=Mali:wght@400;500;600;700&family=Prompt:wght@400;500;600;700;800&family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    try {
+      var savedFont = localStorage.getItem('smartvocab_font');
+      document.documentElement.dataset.font = (savedFont === 'mali' || savedFont === 'prompt' || savedFont === 'sarabun') ? savedFont : 'sarabun';
+    } catch (_) {
+      document.documentElement.dataset.font = 'sarabun';
+    }
+  </script>
 
   <!-- Custom Styles -->
   <link rel="stylesheet" href="styles.css">
@@ -35,7 +43,7 @@
       theme: {
         extend: {
           fontFamily: {
-            sans: ['Prompt', 'sans-serif'],
+            sans: ['var(--app-font)', 'sans-serif'],
           },
           colors: {
             brand: {
@@ -81,6 +89,13 @@
 
       <!-- Controls & Quick Settings -->
       <div class="flex flex-wrap items-center gap-2">
+        <!-- Font Selector (P.1 Friendly Fonts) -->
+        <select id="font-select" onchange="onFontChange()" class="px-2.5 py-1.5 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 transition" title="เลือกฟอนต์">
+          <option value="sarabun">📖 ฟอนต์: Sarabun (แบบเรียน ป.1)</option>
+          <option value="mali">✏️ ฟอนต์: Mali (ลายมือเด็ก ป.1)</option>
+          <option value="prompt">✨ ฟอนต์: Prompt (โมเดิร์น)</option>
+        </select>
+
         <!-- Voice Gender Toggle -->
         <div class="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/80" title="เลือกเพศเสียงอ่าน">
           <button type="button" id="voice-female-btn" onclick="setVoiceGender('female')" class="px-2.5 py-1 text-xs font-bold rounded-lg bg-white text-pink-600 shadow-xs transition flex items-center gap-1">
