@@ -8,10 +8,11 @@
   <meta name="mobile-web-app-capable" content="yes">
   <title>SmartVocab - คลังคำศัพท์ &amp; เขียนตามคำบอกรองรับปากกา Stylus (TH &amp; EN)</title>
 
-  <!-- App Manifest & Icon -->
+  <!-- App Manifest & Icons (PNG for iOS/iPadOS + SVG) -->
   <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="apple-touch-icon" sizes="192x192" href="icon-192.png">
 
   <!-- Resource Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -78,6 +79,8 @@
       <symbol id="i-printer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
       <symbol id="i-repeat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+      <symbol id="i-plus-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></symbol>
+      <symbol id="i-award" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></symbol>
     </defs>
   </svg>
 
@@ -120,6 +123,12 @@
         <select id="voice-specific-select" onchange="onVoiceSelectChange()" class="min-h-[34px] max-w-[165px] px-2.5 py-1 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 transition truncate" title="เลือกเสียงพูด">
           <option value="auto">🎙️ เสียง: อัตโนมัติ</option>
         </select>
+
+        <button type="button" id="star-badge-btn" onclick="openStatsModal()" class="min-h-[34px] px-2.5 sm:px-3 py-1 text-xs font-bold rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center gap-1 transition" title="ดูดาวสะสม สถิติ และถ้วยรางวัล">
+          <span>⭐</span>
+          <span id="total-stars-num">0</span>
+          <span class="hidden sm:inline">ดาว</span>
+        </button>
 
         <button id="speed-btn" onclick="toggleSpeechSpeed()" class="min-h-[34px] px-2.5 sm:px-3 py-1 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1.5 transition">
           <svg class="w-3.5 h-3.5 text-blue-600"><use href="#i-gauge"/></svg>
@@ -165,6 +174,10 @@
         <button type="button" id="weak-review-btn" onclick="toggleWeakWordsMode()" class="px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-2xl text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-45 disabled:cursor-not-allowed" title="ฝึกทบทวนเฉพาะคำที่เคยตอบผิดหรือเขียนผิด">
           <svg class="w-3.5 h-3.5"><use href="#i-repeat"/></svg>
           <span>ทบทวนคำผิด (<span id="weak-count-num">0</span>)</span>
+        </button>
+        <button type="button" onclick="openCustomVocabModal()" class="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 rounded-2xl text-xs font-semibold flex items-center gap-1.5 transition" title="เพิ่มชุดคำศัพท์ของคุณเอง">
+          <svg class="w-3.5 h-3.5"><use href="#i-plus-circle"/></svg>
+          <span>เพิ่มคำศัพท์เอง</span>
         </button>
         <button type="button" onclick="openPrintModal()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 rounded-2xl text-xs font-semibold flex items-center gap-1.5 transition" title="พิมพ์ใบงานคัดลายมือหรือข้อสอบเป็น PDF/กระดาษ">
           <svg class="w-3.5 h-3.5 text-slate-600"><use href="#i-printer"/></svg>
@@ -299,6 +312,10 @@
 
               <button id="overlay-guide-btn" onclick="toggleGhostGuide()" class="min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center gap-1 transition" title="เปิด/ปิดตัวอักษรเฉลยทาบลงบนกระดาน">
                 <svg class="w-3.5 h-3.5"><use href="#i-eye"/></svg> <span id="overlay-guide-text">ทาบตัวอักษรเฉลย</span>
+              </button>
+
+              <button id="thai-color-guide-btn" onclick="toggleThaiColorGuide()" class="hidden min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 flex items-center gap-1 transition" title="แยกสีพยัญชนะ สระ และวรรณยุกต์บนตัวทาบภาษาไทย">
+                🎨 <span>แยกสี ป.1</span>
               </button>
 
               <button onclick="undoStroke()" class="min-h-[32px] p-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition" title="ย้อนกลับ (Undo)" aria-label="ย้อนกลับ">
@@ -731,5 +748,115 @@
 
   <!-- Hidden Print-Only Worksheet Container -->
   <div id="print-area" class="hidden"></div>
+
+  <!-- Stats & Trophies Modal -->
+  <div id="stats-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl border border-slate-200 flex flex-col gap-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-bold text-slate-800 flex items-center gap-2">
+          <svg class="w-5 h-5 text-amber-600"><use href="#i-award"/></svg>
+          สถิติการฝึก &amp; ถ้วยรางวัลของหนู
+        </h3>
+        <button type="button" onclick="closeStatsModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition" aria-label="ปิด">
+          <svg class="w-4 h-4"><use href="#i-x"/></svg>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2.5 text-center">
+        <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200">
+          <div class="text-xl font-black text-amber-700" id="modal-total-stars">0</div>
+          <div class="text-[11px] font-semibold text-amber-800">⭐ ดาวสะสม</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-blue-50 border border-blue-200">
+          <div class="text-xl font-black text-blue-700" id="modal-today-stars">0</div>
+          <div class="text-[11px] font-semibold text-blue-800">✨ ดาววันนี้</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-rose-50 border border-rose-200">
+          <div class="text-xl font-black text-rose-700" id="modal-streak-days">0</div>
+          <div class="text-[11px] font-semibold text-rose-800">🔥 วันต่อเนื่อง</div>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <div class="text-xs font-bold text-slate-600 uppercase tracking-wider">ถ้วยรางวัลความพยายาม</div>
+        <div id="trophies-grid" class="grid grid-cols-2 gap-2 text-xs"></div>
+      </div>
+
+      <button type="button" onclick="closeStatsModal()" class="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition">
+        ปิดหน้าต่าง
+      </button>
+    </div>
+  </div>
+
+  <!-- Custom Vocab List Modal -->
+  <div id="custom-vocab-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-bold text-slate-800 flex items-center gap-2">
+          <svg class="w-5 h-5 text-indigo-600"><use href="#i-plus-circle"/></svg>
+          เพิ่มชุดคำศัพท์ของตนเอง (สำหรับครู / ผู้ปกครอง)
+        </h3>
+        <button type="button" onclick="closeCustomVocabModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition" aria-label="ปิด">
+          <svg class="w-4 h-4"><use href="#i-x"/></svg>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="flex flex-col gap-1">
+          <label for="custom-target-select" class="text-xs font-bold text-slate-600">เลือกชุดคำศัพท์</label>
+          <select id="custom-target-select" onchange="onSelectCustomTarget()" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm font-medium text-slate-800">
+            <option value="__new__">➕ สร้างชุดคำศัพท์ใหม่</option>
+          </select>
+        </div>
+        <div class="flex flex-col gap-1">
+          <label for="custom-cat-lang" class="text-xs font-bold text-slate-600">ภาษาของชุดคำศัพท์</label>
+          <select id="custom-cat-lang" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm font-medium text-slate-800">
+            <option value="th">🇹🇭 ภาษาไทย</option>
+            <option value="en">🇬🇧 ภาษาอังกฤษ</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-1">
+        <label for="custom-cat-name" class="text-xs font-bold text-slate-600">ชื่อชุดคำศัพท์</label>
+        <input type="text" id="custom-cat-name" placeholder="เช่น คำศัพท์บทที่ 1 (เพิ่มเอง)" class="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      </div>
+
+      <div class="flex flex-col gap-1">
+        <label for="custom-words-textarea" class="text-xs font-bold text-slate-600">
+          รายการคำศัพท์ (บรรทัดละ 1 คำ รูปแบบ: <span class="text-indigo-600">คำศัพท์ | คำอ่าน | คำแปล</span> หรือ <span class="text-indigo-600">คำศัพท์ | คำแปล</span>)
+        </label>
+        <textarea id="custom-words-textarea" rows="6" placeholder="apple | แอฟ-เพิล | แอปเปิล&#10;banana | บา-นา-นา | กล้วย&#10;แมว | แมว | สัตว์เลี้ยงสี่ขา"
+                  class="w-full p-3 bg-slate-50 border border-slate-200 rounded-2xl text-base sm:text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="custom-delete-btn" onclick="deleteSelectedCustomCategory()" class="hidden px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition">
+            🗑️ ลบชุดนี้
+          </button>
+          <button type="button" onclick="exportCustomCategories()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition">
+            📤 ส่งออก JSON
+          </button>
+          <label class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer transition">
+            📥 นำเข้า JSON
+            <input type="file" accept=".json,application/json" onchange="importCustomCategories(this)" class="hidden" />
+          </label>
+        </div>
+
+        <div class="flex items-center gap-2 ml-auto">
+          <button type="button" onclick="closeCustomVocabModal()" class="py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition">
+            ยกเลิก
+          </button>
+          <button type="button" onclick="saveCustomCategory()" class="py-2 px-4 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-bold text-sm rounded-xl shadow-md shadow-indigo-500/20 transition">
+            💾 บันทึกชุดคำศัพท์
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Milestone Achievement Toast -->
+  <div id="star-toast" class="hidden fixed bottom-5 right-5 z-50 bg-gradient-to-r from-amber-500 to-amber-600 text-white px-4 py-3 rounded-2xl shadow-xl font-bold text-xs sm:text-sm flex items-center gap-2"></div>
 </body>
 </html>

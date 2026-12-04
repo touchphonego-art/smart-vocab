@@ -19,12 +19,27 @@ let dictationAdvanceTimer = null;
 let speakTimer = null;
 let weakOnlyMode = false;
 
-// Progress Tracking (localStorage)
+// Progress Tracking & Daily Stars (localStorage)
 const PROGRESS_STORAGE_KEY = 'smartvocab_progress_v1';
+const CUSTOM_VOCAB_STORAGE_KEY = 'smartvocab_custom_categories_v1';
+let customCategories = [];
 let userProgress = {
   mastered: {},
-  wrongCounts: {}
+  wrongCounts: {},
+  stats: {
+    totalStars: 0,
+    starsToday: 0,
+    lastActiveDate: '',
+    streakDays: 0
+  }
 };
+
+const TROPHY_MILESTONES = [
+  { stars: 10, icon: '🥉', title: 'นักเรียนขยัน', desc: 'สะสมครบ 10 ดาว' },
+  { stars: 30, icon: '🥈', title: 'นักอ่านตัวน้อย', desc: 'สะสมครบ 30 ดาว' },
+  { stars: 50, icon: '🏆', title: 'เก่งมาก ป.1', desc: 'สะสมครบ 50 ดาว' },
+  { stars: 100, icon: '👑', title: 'แชมป์คำศัพท์', desc: 'สะสมครบ 100 ดาว' }
+];
 
 let cardIndex = 0;
 let cardFlipped = false;
@@ -108,16 +123,23 @@ function debounce(fn, delay) {
   };
 }
 
-function prepareVocabIndex() {
-  if (!window.VOCAB_DATA || !Array.isArray(VOCAB_DATA.categories)) return;
-  VOCAB_DATA.categories.forEach(cat => {
-    cat.words.forEach((w, idx) => {
-      w._idStr = String(w.id !== undefined ? w.id : idx + 1);
-      w._wordLower = (w.word || '').toLowerCase();
-      w._pronLower = (w.pronunciation || '').toLowerCase();
-      w._meaningLower = (w.meaning || '').toLowerCase();
-    });
+function indexCategoryWords(cat) {
+  if (!cat || !Array.isArray(cat.words)) return;
+  cat.words.forEach((w, idx) => {
+    w._idStr = String(w.id !== undefined ? w.id : idx + 1);
+    w._wordLower = (w.word || '').toLowerCase();
+    w._pronLower = (w.pronunciation || '').toLowerCase();
+    w._meaningLower = (w.meaning || '').toLowerCase();
   });
+}
+
+function getAllCategories() {
+  const builtIn = (window.VOCAB_DATA && Array.isArray(VOCAB_DATA.categories)) ? VOCAB_DATA.categories : [];
+  return [...builtIn, ...customCategories];
+}
+
+function prepareVocabIndex() {
+  getAllCategories().forEach(indexCategoryWords);
 }
 
 function searchVocabWords(words, rawQuery) {
@@ -181,6 +203,7 @@ const CanvasManager = {
   size: 4,
   isEraser: false,
   showGhostGuide: false,
+  thaiColorGuide: true,
   dpr: 1,
   lastWidth: 0,
   lastHeight: 0,
@@ -416,13 +439,18 @@ const CanvasManager = {
     if (this.showGhostGuide && currentDictationWord) {
       const canvasFont = FONT_PRESETS[currentFont] || FONT_PRESETS.sarabun;
       ctx.font = `bold ${Math.round(h * 0.35)}px ${canvasFont}`;
-      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(99, 102, 241, 0.25)';
-      ctx.fillText(currentDictationWord.word, w / 2, h / 2);
-      ctx.strokeStyle = 'rgba(99, 102, 241, 0.4)';
-      ctx.lineWidth = 1;
-      ctx.strokeText(currentDictationWord.word, w / 2, h / 2);
+
+      if (currentCategory?.lang === 'th' && this.thaiColorGuide) {
+        drawColorCodedThaiWord(ctx, currentDictationWord.word, w, h / 2);
+      } else {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(99, 102, 241, 0.25)';
+        ctx.fillText(currentDictationWord.word, w / 2, h / 2);
+        ctx.strokeStyle = 'rgba(99, 102, 241, 0.4)';
+        ctx.lineWidth = 1;
+        ctx.strokeText(currentDictationWord.word, w / 2, h / 2);
+      }
     }
 
     ctx.restore();
@@ -491,6 +519,86 @@ function toggleEraser() {
   btn?.classList.toggle('border-amber-300', CanvasManager.isEraser);
   btn?.classList.toggle('text-amber-800', CanvasManager.isEraser);
   AudioEngine.click();
+}
+
+function drawColorCodedThaiWord(ctx, text, canvasWidth, y) {
+  const TONE_RE = /[\u0E48-\u0E4C]/;
+  const ABOVE_BELOW_VOWEL_RE = /[\u0E31\u0E34-\u0E3A\u0E47\u0E4D\u0E4E]/;
+  const SPACING_VOWEL_RE = /[\u0E30\u0E32\u0E33\u0E40-\u0E44\u0E45]/;
+
+  const COLOR_CONSONANT = 'rgba(79, 70, 229, 0.38)';
+  const COLOR_VOWEL = 'rgba(5, 150, 105, 0.46)';
+  const COLOR_TONE = 'rgba(225, 29, 72, 0.52)';
+
+  const totalW = ctx.measureText(text).width;
+  const startX = (canvasWidth - totalW) / 2;
+  ctx.textAlign = 'left';
+
+  // Group into spacing clusters (base char + combining marks) to avoid broken dotted circles
+  const clusters = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const isCombining = ABOVE_BELOW_VOWEL_RE.test(ch) || TONE_RE.test(ch);
+    if (isCombining && clusters.length > 0) {
+      clusters[clusters.length - 1].chars += ch;
+    } else {
+      clusters.push({ startIdx: i, chars: ch });
+    }
+  }
+
+  clusters.forEach(cl => {
+    const prefixW = ctx.measureText(text.slice(0, cl.startIdx)).width;
+    const x = startX + prefixW;
+    const str = cl.chars;
+    const baseChar = str[0];
+
+    if (str.length === 1) {
+      ctx.fillStyle = SPACING_VOWEL_RE.test(baseChar) ? COLOR_VOWEL : COLOR_CONSONANT;
+      ctx.fillText(baseChar, x, y);
+      return;
+    }
+
+    // Paint cluster layers cleanly: Tone -> Above/Below Vowel -> Base Consonant
+    let hasTone = false;
+    let withoutTone = '';
+    for (let k = 0; k < str.length; k++) {
+      if (TONE_RE.test(str[k])) hasTone = true;
+      else withoutTone += str[k];
+    }
+
+    if (hasTone) {
+      ctx.fillStyle = COLOR_TONE;
+      ctx.fillText(str, x, y);
+    }
+    if (withoutTone.length > 1) {
+      ctx.fillStyle = COLOR_VOWEL;
+      ctx.fillText(withoutTone, x, y);
+    }
+    ctx.fillStyle = SPACING_VOWEL_RE.test(baseChar) ? COLOR_VOWEL : COLOR_CONSONANT;
+    ctx.fillText(baseChar, x, y);
+  });
+}
+
+function toggleThaiColorGuide() {
+  CanvasManager.thaiColorGuide = !CanvasManager.thaiColorGuide;
+  updateThaiColorGuideBtnUI();
+  if (!CanvasManager.showGhostGuide) {
+    toggleGhostGuide();
+  } else {
+    CanvasManager.redrawGuide();
+    AudioEngine.click();
+  }
+}
+
+function updateThaiColorGuideBtnUI() {
+  const btn = document.getElementById('thai-color-guide-btn');
+  if (!btn) return;
+  const isThai = currentCategory?.lang === 'th';
+  btn.classList.toggle('hidden', !isThai);
+  btn.classList.toggle('bg-purple-600', CanvasManager.thaiColorGuide);
+  btn.classList.toggle('text-white', CanvasManager.thaiColorGuide);
+  btn.classList.toggle('bg-purple-50', !CanvasManager.thaiColorGuide);
+  btn.classList.toggle('text-purple-700', !CanvasManager.thaiColorGuide);
 }
 
 function toggleGhostGuide() {
@@ -860,6 +968,7 @@ function onFontChange() {
 // Initialization & Category / Range Filtering
 // ============================================================================
 window.addEventListener('DOMContentLoaded', () => {
+  loadCustomCategories();
   prepareVocabIndex();
   loadUserProgress();
 
@@ -903,10 +1012,11 @@ window.addEventListener('DOMContentLoaded', () => {
   }, 80));
 });
 
-function initCategories() {
+function initCategories(preferCatId = null) {
+  const cats = getAllCategories();
   const select = document.getElementById('category-select');
   const frag = document.createDocumentFragment();
-  VOCAB_DATA.categories.forEach(cat => {
+  cats.forEach(cat => {
     const opt = document.createElement('option');
     opt.value = cat.id;
     opt.textContent = cat.title;
@@ -915,19 +1025,30 @@ function initCategories() {
   select.innerHTML = '';
   select.appendChild(frag);
 
-  currentCategory = VOCAB_DATA.categories[0];
+  currentCategory = (preferCatId && cats.find(c => c.id === preferCatId)) || cats[0];
+  select.value = currentCategory.id;
   populateRanges();
+  updateThaiColorGuideBtnUI();
   applyFilters();
 }
 
 function onCategoryChange() {
   const catId = document.getElementById('category-select').value;
-  currentCategory = VOCAB_DATA.categories.find(c => c.id === catId);
+  currentCategory = getAllCategories().find(c => c.id === catId);
   weakOnlyMode = false;
   updateWeakModeButtonUI();
+  updateThaiColorGuideBtnUI();
   populateRanges();
   populateVoiceSelect();
   applyFilters();
+}
+
+function getTodayDateStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 function getWordKey(item, catId = currentCategory?.id) {
@@ -942,9 +1063,23 @@ function loadUserProgress() {
       if (parsed && typeof parsed === 'object') {
         userProgress.mastered = parsed.mastered || {};
         userProgress.wrongCounts = parsed.wrongCounts || {};
+        if (parsed.stats && typeof parsed.stats === 'object') {
+          userProgress.stats = {
+            totalStars: Number(parsed.stats.totalStars) || 0,
+            starsToday: Number(parsed.stats.starsToday) || 0,
+            lastActiveDate: parsed.stats.lastActiveDate || '',
+            streakDays: Number(parsed.stats.streakDays) || 0
+          };
+        }
       }
     }
   } catch (_) {}
+
+  const today = getTodayDateStr();
+  if (userProgress.stats.lastActiveDate && userProgress.stats.lastActiveDate !== today) {
+    userProgress.stats.starsToday = 0;
+  }
+  updateStarBadgeUI();
 }
 
 function saveUserProgress() {
@@ -953,10 +1088,84 @@ function saveUserProgress() {
   } catch (_) {}
 }
 
+function addStar(points = 1) {
+  if (points <= 0) return;
+  const stats = userProgress.stats;
+  const today = getTodayDateStr();
+
+  if (stats.lastActiveDate !== today) {
+    if (stats.lastActiveDate) {
+      const prev = new Date(`${stats.lastActiveDate}T00:00:00`);
+      const cur = new Date(`${today}T00:00:00`);
+      const diffDays = Math.round((cur - prev) / 86400000);
+      stats.streakDays = diffDays === 1 ? (stats.streakDays || 0) + 1 : 1;
+    } else {
+      stats.streakDays = 1;
+    }
+    stats.starsToday = 0;
+    stats.lastActiveDate = today;
+  }
+
+  const prevStars = stats.totalStars;
+  stats.totalStars += points;
+  stats.starsToday += points;
+  updateStarBadgeUI();
+
+  const unlocked = TROPHY_MILESTONES.find(m => prevStars < m.stars && stats.totalStars >= m.stars);
+  if (unlocked) {
+    showStarToast(`${unlocked.icon} ยินดีด้วย! ปลดล็อก "${unlocked.title}" (${unlocked.desc})`);
+  }
+}
+
+function showStarToast(msg) {
+  const toast = document.getElementById('star-toast');
+  if (!toast) return;
+  toast.textContent = msg;
+  toast.classList.remove('hidden');
+  setTimeout(() => toast.classList.add('hidden'), 3800);
+}
+
+function updateStarBadgeUI() {
+  const el = document.getElementById('total-stars-num');
+  if (el) el.textContent = userProgress.stats.totalStars || 0;
+}
+
+function openStatsModal() {
+  const today = getTodayDateStr();
+  const s = userProgress.stats;
+  document.getElementById('modal-total-stars').textContent = s.totalStars || 0;
+  document.getElementById('modal-today-stars').textContent = s.lastActiveDate === today ? (s.starsToday || 0) : 0;
+  document.getElementById('modal-streak-days').textContent = s.streakDays || 0;
+
+  const grid = document.getElementById('trophies-grid');
+  if (grid) {
+    grid.innerHTML = TROPHY_MILESTONES.map(m => {
+      const earned = (s.totalStars || 0) >= m.stars;
+      return `
+        <div class="p-3 rounded-2xl border ${earned ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-400 opacity-60'} flex items-center gap-2.5">
+          <span class="text-2xl">${m.icon}</span>
+          <div>
+            <div class="font-bold">${escapeHtml(m.title)}</div>
+            <div class="text-[11px]">${escapeHtml(m.desc)}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  document.getElementById('stats-modal')?.classList.remove('hidden');
+  AudioEngine.click();
+}
+
+function closeStatsModal() {
+  document.getElementById('stats-modal')?.classList.add('hidden');
+}
+
 function recordWordAttempt(item, isCorrect) {
   if (!item || !currentCategory) return;
   const key = getWordKey(item);
   if (isCorrect) {
+    addStar(1);
     if (userProgress.wrongCounts[key]) {
       userProgress.wrongCounts[key]--;
       if (userProgress.wrongCounts[key] <= 0) {
@@ -1016,10 +1225,15 @@ function toggleWeakWordsMode() {
 }
 
 function resetSavedProgress() {
-  if (!confirm('ต้องการล้างสถิติคำที่จำได้แล้วและคำที่ตอบผิดทั้งหมดใช่หรือไม่?')) return;
-  userProgress = { mastered: {}, wrongCounts: {} };
+  if (!confirm('ต้องการล้างสถิติ ดาวสะสม และคำที่ตอบผิดทั้งหมดใช่หรือไม่?')) return;
+  userProgress = {
+    mastered: {},
+    wrongCounts: {},
+    stats: { totalStars: 0, starsToday: 0, lastActiveDate: '', streakDays: 0 }
+  };
   weakOnlyMode = false;
   saveUserProgress();
+  updateStarBadgeUI();
   updateWeakModeButtonUI();
   applyFilters();
   AudioEngine.click();
@@ -1525,9 +1739,12 @@ function markCardMastered() {
   const item = activeWords[cardIndex];
   if (item && currentCategory) {
     const key = getWordKey(item);
+    const wasNew = !userProgress.mastered[key];
     userProgress.mastered[key] = true;
     delete userProgress.wrongCounts[key];
-    saveUserProgress();
+    if (wasNew) addStar(1);
+    else saveUserProgress();
+    if (wasNew) saveUserProgress();
     updateProgressBadges();
     if (activeTab !== 'list') renderTable();
   }
@@ -1565,6 +1782,38 @@ function initQuiz() {
   loadQuizQuestion();
 }
 
+function pickQuizDistractors(targetWord, count = 3) {
+  const seenMeanings = new Set([targetWord.meaning]);
+  const seenWords = new Set([targetWord._wordLower || targetWord.word.toLowerCase()]);
+  const picked = [];
+
+  const collectFrom = (pool) => {
+    const shuffled = shuffleArray(pool);
+    for (let i = 0; i < shuffled.length && picked.length < count; i++) {
+      const w = shuffled[i];
+      const lw = w._wordLower || w.word.toLowerCase();
+      if (w.id !== targetWord.id && !seenMeanings.has(w.meaning) && !seenWords.has(lw)) {
+        picked.push(w);
+        seenMeanings.add(w.meaning);
+        seenWords.add(lw);
+      }
+    }
+  };
+
+  collectFrom(activeWords);
+  if (picked.length < count && currentCategory) {
+    collectFrom(currentCategory.words);
+  }
+  if (picked.length < count) {
+    getAllCategories().forEach(cat => {
+      if (picked.length < count && cat.lang === currentCategory?.lang) {
+        collectFrom(cat.words);
+      }
+    });
+  }
+  return picked;
+}
+
 function loadQuizQuestion() {
   if (quizQuestions.length === 0) return;
   currentQuizWord = quizQuestions[quizIndex];
@@ -1582,10 +1831,7 @@ function loadQuizQuestion() {
 
   document.getElementById('quiz-next-btn').classList.add('hidden');
 
-  const distractors = shuffleArray(
-    activeWords.filter(w => w.id !== currentQuizWord.id && w.meaning !== currentQuizWord.meaning)
-  ).slice(0, 3);
-
+  const distractors = pickQuizDistractors(currentQuizWord, 3);
   const options = shuffleArray([currentQuizWord, ...distractors]);
 
   const container = document.getElementById('quiz-options-container');
@@ -2701,7 +2947,7 @@ function generateAndPrintWorksheet() {
     const picked = shuffleArray(activeWords).slice(0, Math.min(10, activeWords.length));
     const choiceLabels = ['ก', 'ข', 'ค', 'ง'];
     const questionsData = picked.map(q => {
-      const distractors = shuffleArray(activeWords.filter(w => w.id !== q.id && w.meaning !== q.meaning)).slice(0, 3);
+      const distractors = pickQuizDistractors(q, 3);
       return { q, opts: shuffleArray([q, ...distractors]) };
     });
     bodyHtml = `
@@ -2738,4 +2984,218 @@ function generateAndPrintWorksheet() {
   printArea.innerHTML = bodyHtml + keyHtml;
   closePrintModal();
   setTimeout(() => window.print(), 80);
+}
+
+// ============================================================================
+// Custom Word Lists Manager (localStorage + JSON Import/Export)
+// ============================================================================
+function loadCustomCategories() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_VOCAB_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        customCategories = parsed.filter(c => c && c.id && c.title && Array.isArray(c.words));
+      }
+    }
+  } catch (_) {
+    customCategories = [];
+  }
+}
+
+function persistCustomCategories() {
+  try {
+    localStorage.setItem(CUSTOM_VOCAB_STORAGE_KEY, JSON.stringify(customCategories));
+  } catch (_) {}
+}
+
+function openCustomVocabModal() {
+  const select = document.getElementById('custom-target-select');
+  if (select) {
+    const frag = document.createDocumentFragment();
+    const newOpt = document.createElement('option');
+    newOpt.value = '__new__';
+    newOpt.textContent = '➕ สร้างชุดคำศัพท์ใหม่';
+    frag.appendChild(newOpt);
+
+    customCategories.forEach(cat => {
+      const opt = document.createElement('option');
+      opt.value = cat.id;
+      opt.textContent = cat.title;
+      frag.appendChild(opt);
+    });
+    select.innerHTML = '';
+    select.appendChild(frag);
+    select.value = customCategories.some(c => c.id === currentCategory?.id) ? currentCategory.id : '__new__';
+  }
+  onSelectCustomTarget();
+  document.getElementById('custom-vocab-modal')?.classList.remove('hidden');
+  AudioEngine.click();
+}
+
+function closeCustomVocabModal() {
+  document.getElementById('custom-vocab-modal')?.classList.add('hidden');
+}
+
+function onSelectCustomTarget() {
+  const targetVal = document.getElementById('custom-target-select')?.value || '__new__';
+  const nameInput = document.getElementById('custom-cat-name');
+  const langSelect = document.getElementById('custom-cat-lang');
+  const textArea = document.getElementById('custom-words-textarea');
+  const delBtn = document.getElementById('custom-delete-btn');
+
+  if (targetVal === '__new__') {
+    if (nameInput) nameInput.value = '';
+    if (langSelect) langSelect.value = 'th';
+    if (textArea) textArea.value = '';
+    delBtn?.classList.add('hidden');
+  } else {
+    const found = customCategories.find(c => c.id === targetVal);
+    if (found) {
+      if (nameInput) nameInput.value = found.title.replace(/^📝\s*/, '');
+      if (langSelect) langSelect.value = found.lang || 'th';
+      if (textArea) {
+        textArea.value = found.words
+          .map(w => (w.pronunciation ? `${w.word} | ${w.pronunciation} | ${w.meaning}` : `${w.word} | ${w.meaning}`))
+          .join('\n');
+      }
+      delBtn?.classList.remove('hidden');
+    }
+  }
+}
+
+function parseCustomWordsText(rawText) {
+  const lines = (rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const words = [];
+  lines.forEach((line, idx) => {
+    const parts = line.includes('|')
+      ? line.split('|').map(s => s.trim())
+      : (line.includes('\t') ? line.split('\t').map(s => s.trim()) : line.split(',').map(s => s.trim()));
+    if (parts.length >= 3) {
+      words.push({ id: idx + 1, word: parts[0], pronunciation: parts[1], meaning: parts.slice(2).join(', ') });
+    } else if (parts.length === 2) {
+      words.push({ id: idx + 1, word: parts[0], pronunciation: '', meaning: parts[1] });
+    } else if (parts[0]) {
+      words.push({ id: idx + 1, word: parts[0], pronunciation: '', meaning: parts[0] });
+    }
+  });
+  return words;
+}
+
+function saveCustomCategory() {
+  const targetVal = document.getElementById('custom-target-select')?.value || '__new__';
+  const rawName = (document.getElementById('custom-cat-name')?.value || '').trim();
+  const lang = document.getElementById('custom-cat-lang')?.value || 'th';
+  const rawWords = document.getElementById('custom-words-textarea')?.value || '';
+
+  const parsedWords = parseCustomWordsText(rawWords);
+  if (parsedWords.length === 0) {
+    alert('กรุณากรอกคำศัพท์อย่างน้อย 1 คำครับ');
+    return;
+  }
+
+  const baseName = rawName || 'ชุดคำศัพท์เพิ่มเอง';
+  const title = `📝 ${baseName} (${parsedWords.length} คำ)`;
+
+  let savedId = targetVal;
+  if (targetVal === '__new__') {
+    savedId = `custom_${Date.now()}`;
+    const cat = {
+      id: savedId,
+      title,
+      description: 'ชุดคำศัพท์ที่เพิ่มเอง',
+      lang,
+      words: parsedWords
+    };
+    indexCategoryWords(cat);
+    customCategories.push(cat);
+  } else {
+    const idx = customCategories.findIndex(c => c.id === targetVal);
+    if (idx !== -1) {
+      customCategories[idx].title = title;
+      customCategories[idx].lang = lang;
+      customCategories[idx].words = parsedWords;
+      indexCategoryWords(customCategories[idx]);
+    }
+  }
+
+  persistCustomCategories();
+  closeCustomVocabModal();
+  initCategories(savedId);
+  populateVoiceSelect();
+  AudioEngine.correct();
+}
+
+function deleteSelectedCustomCategory() {
+  const targetVal = document.getElementById('custom-target-select')?.value;
+  if (!targetVal || targetVal === '__new__') return;
+  if (!confirm('ต้องการลบชุดคำศัพท์นี้ใช่หรือไม่?')) return;
+
+  customCategories = customCategories.filter(c => c.id !== targetVal);
+  persistCustomCategories();
+  closeCustomVocabModal();
+  initCategories();
+  populateVoiceSelect();
+  AudioEngine.click();
+}
+
+function exportCustomCategories() {
+  if (customCategories.length === 0) {
+    alert('ยังไม่มีชุดคำศัพท์ที่สร้างเองสำหรับส่งออกครับ');
+    return;
+  }
+  const blob = new Blob([JSON.stringify(customCategories, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'smartvocab-custom-words.json';
+  a.click();
+  URL.revokeObjectURL(url);
+  AudioEngine.click();
+}
+
+function importCustomCategories(inputEl) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(String(reader.result || '[]'));
+      if (!Array.isArray(data)) throw new Error('Invalid JSON');
+      let importedCount = 0;
+      data.forEach(c => {
+        if (c && c.title && Array.isArray(c.words) && c.words.length > 0) {
+          const id = c.id && !customCategories.some(x => x.id === c.id) ? c.id : `custom_${Date.now()}_${importedCount}`;
+          const newCat = {
+            id,
+            title: c.title,
+            description: c.description || 'ชุดคำศัพท์นำเข้า',
+            lang: c.lang === 'en' ? 'en' : 'th',
+            words: c.words.map((w, i) => ({
+              id: w.id !== undefined ? w.id : i + 1,
+              word: String(w.word || ''),
+              pronunciation: String(w.pronunciation || ''),
+              meaning: String(w.meaning || '')
+            }))
+          };
+          indexCategoryWords(newCat);
+          customCategories.push(newCat);
+          importedCount++;
+        }
+      });
+      if (importedCount > 0) {
+        persistCustomCategories();
+        closeCustomVocabModal();
+        initCategories(customCategories[customCategories.length - 1].id);
+        populateVoiceSelect();
+        AudioEngine.correct();
+      } else {
+        alert('ไม่พบข้อมูลชุดคำศัพท์ที่ถูกต้องในไฟล์');
+      }
+    } catch (_) {
+      alert('ไฟล์ JSON ไม่ถูกต้องครับ');
+    }
+    inputEl.value = '';
+  };
+  reader.readAsText(file);
 }
