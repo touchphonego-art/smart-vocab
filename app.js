@@ -134,7 +134,9 @@ function indexCategoryWords(cat) {
 }
 
 function getAllCategories() {
-  const builtIn = (window.VOCAB_DATA && Array.isArray(VOCAB_DATA.categories)) ? VOCAB_DATA.categories : [];
+  const builtIn = (typeof VOCAB_DATA !== 'undefined' && VOCAB_DATA && Array.isArray(VOCAB_DATA.categories))
+    ? VOCAB_DATA.categories
+    : [];
   return [...builtIn, ...customCategories];
 }
 
@@ -1025,7 +1027,8 @@ function initCategories(preferCatId = null) {
   select.innerHTML = '';
   select.appendChild(frag);
 
-  currentCategory = (preferCatId && cats.find(c => c.id === preferCatId)) || cats[0];
+  currentCategory = (preferCatId && cats.find(c => c.id === preferCatId)) || cats[0] || null;
+  if (!currentCategory) return;
   select.value = currentCategory.id;
   populateRanges();
   updateThaiColorGuideBtnUI();
