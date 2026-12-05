@@ -26,9 +26,10 @@ jobs:
           node -e "const fs = require('fs'); const code = fs.readFileSync('data.js', 'utf8'); const data = new Function(code + '; return VOCAB_DATA;')(); fs.writeFileSync('vocab_dump.json', JSON.stringify(data));"
 
       - name: Generate meaning and sample Neural MP3s
+        id: gen
         run: |
           python - << 'PY'
-          import asyncio, json, os, sys
+          import asyncio, json, os, random, sys
           import edge_tts
 
           with open('vocab_dump.json', 'r', encoding='utf-8') as f:
@@ -60,28 +61,43 @@ jobs:
 
           print(f"Total audio files to generate: {len(tasks)}")
 
-          async def synth_one(sem, text, voice, out_path):
+          async def synth_one(sem, item, max_attempts=6, base_delay=0.12):
+              text, voice, out_path = item
               async with sem:
-                  for attempt in range(4):
+                  await asyncio.sleep(base_delay)
+                  for attempt in range(max_attempts):
                       try:
                           comm = edge_tts.Communicate(text, voice)
                           await comm.save(out_path)
                           if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
-                              return True
+                              return None
                       except Exception as e:
-                          if attempt == 3:
-                              print(f"FAILED {out_path}: {e}", file=sys.stderr)
-                              return False
-                          await asyncio.sleep(1.5 * (attempt + 1))
-                  return False
+                          if attempt == max_attempts - 1:
+                              print(f"RETRY_MISS {out_path}: {e}", file=sys.stderr)
+                              return item
+                          await asyncio.sleep(min(15.0, 1.8 * (attempt + 1) + random.uniform(0.2, 1.0)))
+                  return item
 
           async def main():
-              sem = asyncio.Semaphore(10)
-              results = await asyncio.gather(*(synth_one(sem, t, v, p) for t, v, p in tasks))
-              failed = sum(1 for r in results if not r)
-              print(f"Generated {len(results) - failed}/{len(results)} files. Failed: {failed}")
-              if failed > 0:
-                  sys.exit(1)
+              sem1 = asyncio.Semaphore(3)
+              res1 = await asyncio.gather(*(synth_one(sem1, it, 5, 0.15) for it in tasks))
+              remaining = [r for r in res1 if r is not None]
+              print(f"Pass 1 finished. Generated: {len(tasks) - len(remaining)}, remaining: {len(remaining)}")
+
+              still_failed = []
+              if remaining:
+                  await asyncio.sleep(5)
+                  sem2 = asyncio.Semaphore(1)
+                  for idx, it in enumerate(remaining, 1):
+                      miss = await synth_one(sem2, it, 6, 1.0)
+                      if miss is not None:
+                          still_failed.append(miss)
+                      if idx % 20 == 0:
+                          print(f"Pass 2 progress: {idx}/{len(remaining)}")
+
+              print(f"Final result: {len(tasks) - len(still_failed)}/{len(tasks)} succeeded, failed: {len(still_failed)}")
+              with open('gen_failed_count.txt', 'w') as gf:
+                  gf.write(str(len(still_failed)))
 
           asyncio.run(main())
           os.remove('vocab_dump.json')
@@ -98,4 +114,14 @@ jobs:
             git commit -m "Add Neural TTS meaning and sample MP3 audio files"
             git pull --rebase origin main
             git push origin main
+          fi
+
+      - name: Verify zero missing MP3s
+        run: |
+          FAILED=$(cat gen_failed_count.txt)
+          rm -f gen_failed_count.txt
+          echo "Missing/failed count: $FAILED"
+          if [ "$FAILED" != "0" ]; then
+            echo "Some files still failed — re-run workflow to finish remaining files."
+            exit 1
           fi
