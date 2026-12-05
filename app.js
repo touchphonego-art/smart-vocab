@@ -22,6 +22,10 @@ let dictationIndex = 0;
 let dictationScore = { correct: 0, wrong: 0 };
 let currentDictationWord = null;
 let dictationAdvanceTimer = null;
+let autoRevealPen = true;
+let penAutoRevealTimer = null;
+let penAutoRevealInterval = null;
+let penAnswerRevealed = false;
 let speakTimer = null;
 let weakOnlyMode = false;
 
@@ -284,6 +288,7 @@ const CanvasManager = {
 
     this.drawing = true;
     this.activePointerId = e.pointerId;
+    cancelPenAutoReveal();
     const rect = this.canvas.getBoundingClientRect();
     const pt = this.getPointFromEvent(e, rect);
     this.currentStroke = {
@@ -340,6 +345,7 @@ const CanvasManager = {
     try {
       this.canvas.releasePointerCapture(e.pointerId);
     } catch (_) {}
+    schedulePenAutoReveal();
   },
 
   drawDot(stroke, pt) {
@@ -618,29 +624,118 @@ function updateThaiColorGuideBtnUI() {
   updateThaiColorLegend();
 }
 
-function toggleGhostGuide() {
-  CanvasManager.showGhostGuide = !CanvasManager.showGhostGuide;
+function updateGhostGuideBtnUI() {
   const btn = document.getElementById('overlay-guide-btn');
   const text = document.getElementById('overlay-guide-text');
+  if (!btn || !text) return;
   btn.classList.toggle('bg-indigo-600', CanvasManager.showGhostGuide);
   btn.classList.toggle('text-white', CanvasManager.showGhostGuide);
   btn.classList.toggle('bg-indigo-50', !CanvasManager.showGhostGuide);
   btn.classList.toggle('text-indigo-700', !CanvasManager.showGhostGuide);
   text.textContent = CanvasManager.showGhostGuide ? 'ซ่อนตัวอักษรเฉลย' : 'ทาบตัวอักษรเฉลย';
+}
+
+function toggleGhostGuide() {
+  CanvasManager.showGhostGuide = !CanvasManager.showGhostGuide;
+  updateGhostGuideBtnUI();
   CanvasManager.redrawGuide();
   AudioEngine.click();
 }
 
+function cancelPenAutoReveal(updateUI = true) {
+  clearTimeout(penAutoRevealTimer);
+  clearInterval(penAutoRevealInterval);
+  penAutoRevealTimer = null;
+  penAutoRevealInterval = null;
+  if (updateUI) updateAutoRevealPenUI();
+}
+
+function updateAutoRevealPenUI() {
+  const btn = document.getElementById('pen-auto-reveal-btn');
+  const label = document.getElementById('pen-auto-reveal-label');
+  const status = document.getElementById('pen-auto-reveal-status');
+  if (btn && label) {
+    label.textContent = autoRevealPen ? 'เปิด' : 'ปิด';
+    if (autoRevealPen) {
+      btn.classList.add('bg-amber-50', 'text-amber-800', 'border-amber-200');
+      btn.classList.remove('bg-white', 'text-slate-600', 'border-slate-200');
+    } else {
+      btn.classList.remove('bg-amber-50', 'text-amber-800', 'border-amber-200');
+      btn.classList.add('bg-white', 'text-slate-600', 'border-slate-200');
+    }
+  }
+  if (status && !penAutoRevealInterval) {
+    status.classList.remove('text-amber-700', 'font-bold');
+    status.classList.add('text-slate-500');
+    if (penAnswerRevealed) {
+      status.textContent = '✅ แสดงคำเฉลยแล้ว • กดให้คะแนนด้านล่างได้เลย';
+    } else if (autoRevealPen) {
+      status.textContent = 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยให้อัตโนมัติ';
+    } else {
+      status.textContent = 'ปิดเฉลยอัตโนมัติอยู่ • กดปุ่มแสดงคำเฉลยเมื่อพร้อม';
+    }
+  }
+}
+
+function schedulePenAutoReveal() {
+  cancelPenAutoReveal(false);
+  if (!autoRevealPen || activeTab !== 'dictation' || dictationInputMode !== 'pen' || penAnswerRevealed || !currentDictationWord) {
+    updateAutoRevealPenUI();
+    return;
+  }
+  const hasInk = CanvasManager.strokes.some(s => !s.isEraser && s.points && s.points.length > 0);
+  if (!hasInk) {
+    updateAutoRevealPenUI();
+    return;
+  }
+
+  const delayMs = 2500;
+  const startedAt = Date.now();
+  const status = document.getElementById('pen-auto-reveal-status');
+  const renderCountdown = () => {
+    if (!status) return;
+    const remSec = Math.max(0.5, (delayMs - (Date.now() - startedAt)) / 1000);
+    status.classList.remove('text-slate-500');
+    status.classList.add('text-amber-700', 'font-bold');
+    status.textContent = `⏳ หยุดเขียนแล้ว... เฉลยใน ${remSec.toFixed(1)} วิ (แตะเขียนต่อเพื่อยกเลิก)`;
+  };
+
+  renderCountdown();
+  penAutoRevealInterval = setInterval(renderCountdown, 500);
+  penAutoRevealTimer = setTimeout(() => {
+    cancelPenAutoReveal(false);
+    if (!penAnswerRevealed && activeTab === 'dictation' && dictationInputMode === 'pen' && currentDictationWord) {
+      revealPenAnswer(true);
+    }
+  }, delayMs);
+}
+
+function toggleAutoRevealPen() {
+  autoRevealPen = !autoRevealPen;
+  try { localStorage.setItem('smartvocab_auto_reveal_pen', autoRevealPen ? '1' : '0'); } catch (_) {}
+  if (autoRevealPen) {
+    schedulePenAutoReveal();
+  } else {
+    cancelPenAutoReveal(true);
+  }
+  AudioEngine.click();
+}
+
 function undoStroke() {
+  cancelPenAutoReveal(false);
   CanvasManager.undo();
+  schedulePenAutoReveal();
 }
 
 function clearCanvas() {
+  cancelPenAutoReveal(false);
   CanvasManager.clear();
+  updateAutoRevealPenUI();
   AudioEngine.click();
 }
 
 function setInputMode(mode) {
+  cancelPenAutoReveal();
   dictationInputMode = mode;
   const penBtn = document.getElementById('mode-pen-btn');
   const kbBtn = document.getElementById('mode-keyboard-btn');
@@ -1183,11 +1278,14 @@ window.addEventListener('DOMContentLoaded', () => {
     if (savedUri) selectedVoiceURI = savedUri;
     repeatSpeak = localStorage.getItem('smartvocab_repeat_speak') === '1';
     speakMeaning = localStorage.getItem('smartvocab_speak_meaning') === '1';
+    const savedAutoReveal = localStorage.getItem('smartvocab_auto_reveal_pen');
+    if (savedAutoReveal !== null) autoRevealPen = savedAutoReveal === '1';
   } catch (_) {
     applyFont('sarabun', false);
   }
   updateVoiceGenderUI();
   updateRepeatAndMeaningUI();
+  updateAutoRevealPenUI();
   updateSettingsSummary();
 
   if ('speechSynthesis' in window) {
@@ -1504,6 +1602,7 @@ function applyFilters() {
 }
 
 function switchTab(tab) {
+  cancelPenAutoReveal();
   clearTimeout(dictationAdvanceTimer);
   clearTimeout(speakTimer);
   stopAllSpeech();
@@ -1606,6 +1705,8 @@ function downloadHandwritingPNG() {
 }
 
 function loadDictationQuestion() {
+  cancelPenAutoReveal(false);
+  penAnswerRevealed = false;
   clearTimeout(dictationAdvanceTimer);
   if (dictationWords.length === 0) return;
   currentDictationWord = dictationWords[dictationIndex];
@@ -1627,14 +1728,11 @@ function loadDictationQuestion() {
   CanvasManager.showGhostGuide = false;
   CanvasManager.clear();
   CanvasManager.redrawGuide();
-
-  const overlayBtn = document.getElementById('overlay-guide-btn');
-  overlayBtn.classList.remove('bg-indigo-600', 'text-white');
-  overlayBtn.classList.add('bg-indigo-50', 'text-indigo-700');
-  document.getElementById('overlay-guide-text').textContent = 'ทาบตัวอักษรเฉลย';
+  updateGhostGuideBtnUI();
 
   document.getElementById('pen-reveal-btn').classList.remove('hidden');
   document.getElementById('pen-self-grade-box').classList.add('hidden');
+  updateAutoRevealPenUI();
 
   const feedback = document.getElementById('dictation-feedback');
   feedback.classList.add('hidden');
@@ -1778,17 +1876,22 @@ function showDictationHint() {
   hintEl.classList.remove('hidden');
 }
 
-function revealPenAnswer() {
+function revealPenAnswer(isAuto = false) {
   if (!currentDictationWord) return;
+  cancelPenAutoReveal(false);
+  penAnswerRevealed = true;
+  updateAutoRevealPenUI();
   AudioEngine.click();
   CanvasManager.showGhostGuide = true;
   CanvasManager.redrawGuide();
+  updateGhostGuideBtnUI();
 
   const feedback = document.getElementById('dictation-feedback');
   feedback.classList.remove('hidden');
   feedback.className = 'p-4 rounded-2xl text-center text-base font-bold bg-indigo-50 text-indigo-900 border border-indigo-200';
+  const revealTitle = isAuto ? '⚡ เฉลยอัตโนมัติ (เทียบกับลายมือของคุณ):' : 'เฉลยตัวสะกดที่ถูกต้อง:';
   feedback.innerHTML = `
-    <div class="mb-1">เฉลยตัวสะกดที่ถูกต้อง:</div>
+    <div class="mb-1">${revealTitle}</div>
     <div class="text-3xl font-extrabold text-indigo-700 my-1">${escapeHtml(currentDictationWord.word)}</div>
     <div class="text-xs text-indigo-500 font-normal">คำอ่าน: [${escapeHtml(currentDictationWord.pronunciation)}] • เทียบกับลายมือของคุณบนกระดานด้านบน แล้วให้คะแนนตนเอง:</div>
   `;
