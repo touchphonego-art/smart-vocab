@@ -195,6 +195,7 @@ button, select, .matching-tile, .connect-node {
 .border-4 { border-width: 4px; }
 .border-amber-200 { border-color: rgb(253,230,138); }
 .border-amber-200\/70 { border-color: rgba(253,230,138, 0.7); }
+.border-amber-200\/80 { border-color: rgba(253,230,138, 0.8); }
 .border-amber-300 { border-color: rgb(252,211,77); }
 .border-amber-400 { border-color: rgb(251,191,36); }
 .border-amber-500 { border-color: rgb(245,158,11); }
@@ -323,6 +324,7 @@ button, select, .matching-tile, .connect-node {
 .h-full { height: 100%; }
 .hidden { display: none; }
 .hover\:bg-amber-100:hover { background-color: rgb(254,243,199); }
+.hover\:bg-amber-200:hover { background-color: rgb(253,230,138); }
 .hover\:bg-amber-200\/70:hover { background-color: rgba(253,230,138, 0.7); }
 .hover\:bg-blue-100:hover { background-color: rgb(219,234,254); }
 .hover\:bg-blue-200:hover { background-color: rgb(191,219,254); }

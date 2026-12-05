@@ -225,6 +225,23 @@
 
           <div id="gemini-status-text" class="hidden text-xs font-semibold px-2.5 py-1.5 rounded-xl"></div>
         </div>
+
+        <!-- Parent Daily Star Limit Control -->
+        <div class="p-3 rounded-2xl bg-white border border-amber-200/80 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-bold text-slate-700 flex items-center gap-1.5">
+              ⭐ <span>ลิมิตดาวสูงสุดต่อวัน:</span>
+            </span>
+            <span id="parent-daily-cap-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800">
+              100 ดาว/วัน (สูงสุด ฿10.00)
+            </span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" id="parent-set-cap-btn" onclick="promptSetDailyStarCap()" class="min-h-[34px] px-3 py-1.5 text-xs font-bold rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 transition shadow-xs">
+              ⚙️ กำหนดลิมิตดาว/วัน
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -904,7 +921,7 @@
             <div class="text-[11px] font-semibold text-emerald-800">💰 เงินรางวัล</div>
           </div>
           <div class="p-3 rounded-2xl bg-blue-50 border border-blue-200">
-            <div class="text-xl font-black text-blue-700"><span id="modal-today-stars">0</span><span class="text-xs font-semibold text-blue-500">/100</span></div>
+            <div class="text-xl font-black text-blue-700"><span id="modal-today-stars">0</span><span class="text-xs font-semibold text-blue-500">/<span id="modal-daily-cap">100</span></span></div>
             <div class="text-[11px] font-semibold text-blue-800">✨ ดาววันนี้</div>
           </div>
           <div class="p-3 rounded-2xl bg-rose-50 border border-rose-200">
@@ -964,13 +981,16 @@
             <button type="button" id="redeem-all-btn" onclick="redeemAllAvailableBaht()" class="py-2 px-3 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-200 disabled:opacity-45 disabled:cursor-not-allowed text-emerald-700 font-bold text-xs transition">
               แลกยอดทั้งหมด
             </button>
+            <button type="button" onclick="promptSetDailyStarCap()" class="py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 font-bold text-xs transition">
+              ⭐ ลิมิต/วัน (<span id="modal-cap-btn-num">100</span>)
+            </button>
             <button type="button" onclick="promptSetParentPin()" class="py-2 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-xs transition">
               🔑 ตั้ง PIN ผู้ปกครอง
             </button>
           </div>
 
           <div class="text-[11px] text-slate-500 leading-relaxed">
-            • ป้องกันโกง: ตอบผิด <b>-1 ดาว</b>, จำกัด <b>100 ดาว/วัน</b>, คำเดิมได้ดาวไม่ซ้ำต่อโหมดในวันเดียว, ห้ามทาบเฉลยเอาดาว, บัตรคำ/คำสร้างเองไม่คิดเงิน และตรวจลายเซ็นกันแก้คะแนน
+            • ป้องกันโกง: ตอบผิด <b>-1 ดาว</b>, จำกัด <b id="modal-cap-rule-num">100</b> ดาว/วัน (ผู้ปกครองปรับได้), คำเดิมได้ดาวไม่ซ้ำต่อโหมดในวันเดียว, ห้ามทาบเฉลยเอาดาว, บัตรคำ/คำสร้างเองไม่คิดเงิน และตรวจลายเซ็นกันแก้คะแนน
           </div>
 
           <div id="reward-audit-log" class="max-h-28 overflow-y-auto bg-white rounded-xl border border-slate-200 p-2 text-[11px] text-slate-600 divide-y divide-slate-100"></div>
@@ -1096,15 +1116,28 @@
       <p id="parent-lock-desc" class="text-xs text-slate-600"></p>
 
       <form onsubmit="submitParentLock(event)" class="flex flex-col gap-2.5">
+        <div id="parent-cap-presets" class="hidden flex-wrap justify-center gap-1.5">
+          <button type="button" onclick="selectDailyCapPreset(20)" class="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition">20 ดาว</button>
+          <button type="button" onclick="selectDailyCapPreset(50)" class="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition">50 ดาว</button>
+          <button type="button" onclick="selectDailyCapPreset(100)" class="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-extrabold transition">100 (ปกติ)</button>
+          <button type="button" onclick="selectDailyCapPreset(200)" class="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition">200 ดาว</button>
+          <button type="button" onclick="selectDailyCapPreset(300)" class="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition">300 ดาว</button>
+        </div>
         <input type="text" id="parent-lock-input" inputmode="numeric" autocomplete="off"
+               oninput="onParentLockInputChange()"
                placeholder="พิมพ์คำตอบที่นี่..."
                class="w-full px-3.5 py-2.5 text-center text-base font-bold rounded-xl border border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
+        <div id="parent-cap-baht-hint" class="hidden text-[11px] font-semibold text-emerald-700 text-center"></div>
+        <label id="parent-cap-apply-all-wrap" class="hidden items-center justify-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none">
+          <input type="checkbox" id="parent-cap-apply-all" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+          <span>ใช้ลิมิตนี้กับผู้เล่นทุกคนในเครื่องนี้ด้วย</span>
+        </label>
         <div id="parent-lock-error" class="hidden text-xs font-semibold text-rose-600 text-center"></div>
         <div class="flex gap-2">
           <button type="button" onclick="closeParentLockModal()" class="flex-1 py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">
             ยกเลิก
           </button>
-          <button type="submit" class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition shadow-sm">
+          <button type="submit" id="parent-lock-submit-btn" class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition shadow-sm">
             ยืนยันปลดล็อก
           </button>
         </div>

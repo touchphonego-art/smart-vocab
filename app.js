@@ -56,7 +56,9 @@ let weakOnlyMode = false;
 
 // Progress Tracking, Thai Baht Wallet (100 ดาว = 10 บาท) & Anti-Cheat Integrity
 const STAR_TO_BAHT_RATE = 0.1; // 100 stars = 10 Baht
-const DAILY_STAR_CAP = 100;
+const DEFAULT_DAILY_STAR_CAP = 100;
+const MIN_DAILY_STAR_CAP = 1;
+const MAX_DAILY_STAR_CAP = 500;
 const MIN_SOLVE_MS = 800;
 const PROGRESS_STORAGE_KEY = 'smartvocab_progress_v1';
 const PROGRESS_BACKUP_KEY = 'smartvocab_progress_backup_v1';
@@ -109,6 +111,7 @@ let userProgress = {
   },
   rewardLog: [],
   parentPinHash: '',
+  dailyStarCap: DEFAULT_DAILY_STAR_CAP,
   integritySig: ''
 };
 
@@ -2189,9 +2192,22 @@ function mixerHash(str, seed) {
   return h.toString(16).padStart(8, '0');
 }
 
+function clampDailyStarCap(val) {
+  const n = Math.floor(Number(val));
+  if (!Number.isFinite(n)) return DEFAULT_DAILY_STAR_CAP;
+  return Math.max(MIN_DAILY_STAR_CAP, Math.min(MAX_DAILY_STAR_CAP, n));
+}
+
+function getDailyStarCap(prog = userProgress) {
+  const raw = prog?.dailyStarCap;
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_DAILY_STAR_CAP;
+  return clampDailyStarCap(raw);
+}
+
 function computeProgressSignature(progressObj) {
   const s = progressObj.stats || {};
-  const payload = JSON.stringify({
+  const dailyCap = getDailyStarCap(progressObj);
+  const sigObj = {
     t: Number(s.totalStars) || 0,
     l: Number(s.lifetimeStars) || 0,
     r: Number(s.redeemedStars) || 0,
@@ -2205,7 +2221,11 @@ function computeProgressSignature(progressObj) {
     tw: Number(s.totalWrong) || 0,
     p: progressObj.parentPinHash || '',
     e: progressObj.earnedToday || { date: '', byWord: {} }
-  });
+  };
+  if (dailyCap !== DEFAULT_DAILY_STAR_CAP) {
+    sigObj.dc = dailyCap;
+  }
+  const payload = JSON.stringify(sigObj);
   return `sv1_${mixerHash(payload, 0x811c9dc5)}_${mixerHash('smartvocab-guard:' + payload, 0x9e3779b1)}`;
 }
 
@@ -2245,6 +2265,7 @@ function getDefaultProgress() {
     },
     rewardLog: [],
     parentPinHash: '',
+    dailyStarCap: DEFAULT_DAILY_STAR_CAP,
     integritySig: ''
   };
 }
@@ -2273,14 +2294,18 @@ function hydrateVerifiedProgress(parsed) {
   };
   base.rewardLog = Array.isArray(parsed.rewardLog) ? parsed.rewardLog.slice(0, 25) : [];
   base.parentPinHash = String(parsed.parentPinHash || '');
+  base.dailyStarCap = parsed.dailyStarCap !== undefined && parsed.dailyStarCap !== null && parsed.dailyStarCap !== ''
+    ? clampDailyStarCap(parsed.dailyStarCap)
+    : DEFAULT_DAILY_STAR_CAP;
   base.integritySig = String(parsed.integritySig || '');
   return base;
 }
 
 function normalizeDateAndDailyState(prog) {
   const today = getTodayDateStr();
+  const cap = getDailyStarCap(prog);
   if (prog.stats.highestDateSeen && today < prog.stats.highestDateSeen) {
-    prog.stats.starsToday = DAILY_STAR_CAP;
+    prog.stats.starsToday = cap;
   } else {
     prog.stats.highestDateSeen = today;
   }
@@ -2661,12 +2686,27 @@ function showStarToast(msg) {
   toast._hideTimer = setTimeout(() => toast.classList.add('hidden'), 4200);
 }
 
+function updateDailyStarCapUI() {
+  const cap = getDailyStarCap();
+  const badgeEl = document.getElementById('parent-daily-cap-badge');
+  if (badgeEl) {
+    badgeEl.textContent = `${cap} ดาว/วัน (สูงสุด ฿${formatBaht(cap)})`;
+  }
+  const modalCap = document.getElementById('modal-daily-cap');
+  const btnCap = document.getElementById('modal-cap-btn-num');
+  const ruleCap = document.getElementById('modal-cap-rule-num');
+  if (modalCap) modalCap.textContent = cap;
+  if (btnCap) btnCap.textContent = cap;
+  if (ruleCap) ruleCap.textContent = cap;
+}
+
 function updateStarBadgeUI() {
   const stars = userProgress.stats.totalStars || 0;
   const el = document.getElementById('total-stars-num');
   const bahtEl = document.getElementById('total-baht-num');
   if (el) el.textContent = stars;
   if (bahtEl) bahtEl.textContent = formatBaht(stars);
+  updateDailyStarCapUI();
 }
 
 function isParentUnlocked() {
@@ -2679,6 +2719,42 @@ function generateParentChallenge() {
   return { question: `${a} × ${b} = ?`, answer: String(a * b) };
 }
 
+function onParentLockInputChange() {
+  if (parentLockAction?.mode !== 'set_daily_cap') return;
+  const inputEl = document.getElementById('parent-lock-input');
+  const hintEl = document.getElementById('parent-cap-baht-hint');
+  if (!inputEl || !hintEl) return;
+  const raw = (inputEl.value || '').trim();
+  const num = Number(raw);
+  if (/^\d+$/.test(raw) && num >= MIN_DAILY_STAR_CAP && num <= MAX_DAILY_STAR_CAP) {
+    hintEl.textContent = `คิดเป็นเงินรางวัลสูงสุดวันละ ฿${formatBaht(num)}`;
+    hintEl.className = 'text-[11px] font-semibold text-emerald-700 text-center';
+  } else {
+    hintEl.textContent = `กรอกตัวเลข ${MIN_DAILY_STAR_CAP}–${MAX_DAILY_STAR_CAP} ดาว`;
+    hintEl.className = 'text-[11px] font-semibold text-amber-700 text-center';
+  }
+}
+
+function selectDailyCapPreset(val) {
+  const inputEl = document.getElementById('parent-lock-input');
+  if (!inputEl) return;
+  inputEl.value = String(clampDailyStarCap(val));
+  document.getElementById('parent-lock-error')?.classList.add('hidden');
+  onParentLockInputChange();
+  AudioEngine.click();
+}
+
+function setFlexVisible(el, visible) {
+  if (!el) return;
+  if (visible) {
+    el.classList.remove('hidden');
+    el.classList.add('flex');
+  } else {
+    el.classList.add('hidden');
+    el.classList.remove('flex');
+  }
+}
+
 function openParentLockModal(mode, onSuccess) {
   parentLockAction = { mode, onSuccess };
   const modal = document.getElementById('parent-lock-modal');
@@ -2686,31 +2762,67 @@ function openParentLockModal(mode, onSuccess) {
   const descEl = document.getElementById('parent-lock-desc');
   const inputEl = document.getElementById('parent-lock-input');
   const errEl = document.getElementById('parent-lock-error');
+  const presetsEl = document.getElementById('parent-cap-presets');
+  const hintEl = document.getElementById('parent-cap-baht-hint');
+  const applyAllWrap = document.getElementById('parent-cap-apply-all-wrap');
+  const applyAllCb = document.getElementById('parent-cap-apply-all');
+  const submitBtn = document.getElementById('parent-lock-submit-btn');
   if (!modal || !inputEl) return;
+
+  const isCapMode = mode === 'set_daily_cap';
+  const playerCount = Object.keys(playersDb.players || {}).length;
 
   errEl.classList.add('hidden');
   inputEl.value = '';
+  inputEl.removeAttribute('min');
+  inputEl.removeAttribute('max');
 
-  if (mode === 'set_pin') {
+  setFlexVisible(presetsEl, isCapMode);
+  if (hintEl) {
+    if (isCapMode) hintEl.classList.remove('hidden');
+    else hintEl.classList.add('hidden');
+  }
+  setFlexVisible(applyAllWrap, isCapMode && playerCount > 1);
+  if (applyAllCb) applyAllCb.checked = false;
+
+  if (isCapMode) {
+    const pl = playersDb.activePlayerId ? playersDb.players[playersDb.activePlayerId] : null;
+    const pLabel = pl ? `"${pl.name}"` : 'ผู้เล่นคนนี้';
+    titleEl.textContent = 'กำหนดลิมิตดาวสูงสุดต่อวัน';
+    descEl.textContent = `ตั้งโควตาดาวสูงสุดต่อวันสำหรับ ${pLabel} (${MIN_DAILY_STAR_CAP}–${MAX_DAILY_STAR_CAP} ดาว • ค่าเริ่มต้น ${DEFAULT_DAILY_STAR_CAP})`;
+    inputEl.type = 'number';
+    inputEl.min = String(MIN_DAILY_STAR_CAP);
+    inputEl.max = String(MAX_DAILY_STAR_CAP);
+    inputEl.placeholder = `เช่น ${DEFAULT_DAILY_STAR_CAP}`;
+    inputEl.value = String(getDailyStarCap());
+    if (submitBtn) submitBtn.textContent = 'บันทึกลิมิต';
+    onParentLockInputChange();
+  } else if (mode === 'set_pin') {
     titleEl.textContent = 'ตั้งรหัส PIN ผู้ปกครอง (4 หลัก)';
     descEl.textContent = 'ตั้งรหัสตัวเลข 4 หลักสำหรับปลดล็อกแลกเงินรางวัลและรับรองคะแนน (เว้นว่างเพื่อใช้โจทย์คูณแทน)';
     inputEl.type = 'password';
     inputEl.placeholder = 'ใส่เลข 4 หลัก (เช่น 1234)';
+    if (submitBtn) submitBtn.textContent = 'บันทึก PIN';
   } else if (userProgress.parentPinHash) {
     titleEl.textContent = 'ใส่รหัส PIN ผู้ปกครอง';
     descEl.textContent = 'กรอกรหัส PIN 4 หลักของผู้ปกครองเพื่อปลดล็อกโหมดผู้ปกครอง (15 นาที)';
     inputEl.type = 'password';
     inputEl.placeholder = 'รหัส PIN 4 หลัก';
+    if (submitBtn) submitBtn.textContent = 'ยืนยันปลดล็อก';
   } else {
     parentLockChallenge = generateParentChallenge();
     titleEl.textContent = 'ยืนยันสิทธิ์ผู้ปกครอง';
     descEl.textContent = `ช่วยคิดเลขสำหรับผู้ใหญ่: ${parentLockChallenge.question} (ปลดล็อกได้นาน 15 นาที หรือตั้ง PIN ส่วนตัวภายหลังได้)`;
     inputEl.type = 'text';
     inputEl.placeholder = 'พิมพ์คำตอบตัวเลข...';
+    if (submitBtn) submitBtn.textContent = 'ยืนยันปลดล็อก';
   }
 
   modal.classList.remove('hidden');
-  setTimeout(() => inputEl.focus(), 40);
+  setTimeout(() => {
+    inputEl.focus();
+    if (isCapMode && inputEl.select) inputEl.select();
+  }, 40);
 }
 
 function closeParentLockModal() {
@@ -2723,6 +2835,40 @@ function submitParentLock(e) {
   const inputEl = document.getElementById('parent-lock-input');
   const errEl = document.getElementById('parent-lock-error');
   const val = (inputEl?.value || '').trim();
+
+  if (parentLockAction?.mode === 'set_daily_cap') {
+    const num = Number(val);
+    if (!/^\d+$/.test(val) || num < MIN_DAILY_STAR_CAP || num > MAX_DAILY_STAR_CAP) {
+      AudioEngine.wrong();
+      errEl.textContent = `กรุณาใส่ตัวเลข ${MIN_DAILY_STAR_CAP} ถึง ${MAX_DAILY_STAR_CAP} ดาวครับ`;
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const applyAll = Boolean(document.getElementById('parent-cap-apply-all')?.checked);
+    const statsWasOpen = !document.getElementById('stats-modal')?.classList.contains('hidden');
+
+    userProgress.dailyStarCap = num;
+    appendRewardLog('⚙️ ลิมิต/วัน', `ผู้ปกครองปรับโควตาสูงสุด ${num} ดาว/วัน`);
+    saveUserProgress();
+
+    if (applyAll && playersDb.players) {
+      Object.keys(playersDb.players).forEach((id) => {
+        if (id === playersDb.activePlayerId) return;
+        const p = playersDb.players[id];
+        if (!p || !p.progress) return;
+        p.progress.dailyStarCap = num;
+        p.progress.integritySig = computeProgressSignature(p.progress);
+      });
+      savePlayersDb();
+    }
+
+    updateStarBadgeUI();
+    closeParentLockModal();
+    AudioEngine.correct();
+    if (statsWasOpen) openStatsModal();
+    showStarToast(`⭐ ตั้งลิมิตดาวเป็น ${num} ดาว/วัน (฿${formatBaht(num)})${applyAll ? ' สำหรับทุกผู้เล่นแล้ว' : ' แล้ว'}`);
+    return;
+  }
 
   if (parentLockAction?.mode === 'set_pin') {
     if (!val) {
@@ -2791,6 +2937,12 @@ function toggleParentLockFromModal() {
 function promptSetParentPin() {
   requireParentUnlock(() => {
     openParentLockModal('set_pin');
+  });
+}
+
+function promptSetDailyStarCap() {
+  requireParentUnlock(() => {
+    openParentLockModal('set_daily_cap');
   });
 }
 
@@ -3261,6 +3413,7 @@ function openStatsModal(tab = statsModalTab) {
   document.getElementById('modal-total-stars').textContent = totalStars;
   document.getElementById('modal-total-baht').textContent = `฿${formatBaht(totalStars)}`;
   document.getElementById('modal-today-stars').textContent = todayStars;
+  updateDailyStarCapUI();
   document.getElementById('modal-streak-days').textContent = s.streakDays || 0;
   document.getElementById('modal-lifetime-stars').textContent = lifetime;
   document.getElementById('modal-redeemed-baht').textContent = `฿${formatBaht(s.redeemedStars || 0)}`;
@@ -3373,7 +3526,7 @@ function getNoStarReasonThai(reason) {
   if (reason === 'used_guide') return 'โหมดทาบเฉลยไม่คิดดาว';
   if (reason === 'custom_category') return 'ชุดคำศัพท์สร้างเองไม่คิดดาวเงิน';
   if (reason === 'too_fast') return 'ตอบเร็วผิดปกติ (ต้องคิดอย่างน้อย 0.8 วิ)';
-  if (reason === 'daily_cap') return 'ครบโควตาสูงสุด 100 ดาววันนี้แล้ว';
+  if (reason === 'daily_cap') return `ครบโควตาสูงสุด ${getDailyStarCap()} ดาววันนี้แล้ว`;
   if (reason === 'word_done_today') return 'คำนี้ได้ดาวไปแล้ววันนี้ (สูงสุด 2 โหมด/วัน)';
   if (reason === 'no_ink') return 'ยังไม่มีลายมือจริงบนกระดาน';
   return 'โหมดฝึกซ้อม';
@@ -3408,12 +3561,13 @@ function recordWordAttempt(item, isCorrect, meta = {}) {
     const isCustomCat = String(currentCategory.id).startsWith('custom_');
     const isClockTampered = Boolean(userProgress.stats.highestDateSeen && today < userProgress.stats.highestDateSeen);
     const todayStars = userProgress.stats.lastActiveDate === today ? (userProgress.stats.starsToday || 0) : 0;
+    const dailyCap = getDailyStarCap();
     const earnedModes = Array.isArray(userProgress.earnedToday.byWord[key]) ? userProgress.earnedToday.byWord[key] : [];
 
     if (isCustomCat) denyReason = 'custom_category';
     else if (meta.usedGuide) denyReason = 'used_guide';
     else if (typeof meta.elapsedMs === 'number' && meta.elapsedMs < MIN_SOLVE_MS) denyReason = 'too_fast';
-    else if (isClockTampered || todayStars >= DAILY_STAR_CAP) denyReason = 'daily_cap';
+    else if (isClockTampered || todayStars >= dailyCap) denyReason = 'daily_cap';
     else if (earnedModes.includes(mode) || earnedModes.length >= 2) denyReason = 'word_done_today';
 
     let awarded = false;
@@ -3517,8 +3671,10 @@ function resetSavedProgress() {
   requireParentUnlock(() => {
     if (!confirm('ต้องการล้างสถิติ ดาวสะสม ถ้วยรางวัล และคำที่ตอบผิดทั้งหมดใช่หรือไม่?')) return;
     const keepPin = userProgress.parentPinHash || '';
+    const keepCap = getDailyStarCap(userProgress);
     userProgress = getDefaultProgress();
     userProgress.parentPinHash = keepPin;
+    userProgress.dailyStarCap = keepCap;
     weakOnlyMode = false;
     tamperDetected = false;
     saveUserProgress();
