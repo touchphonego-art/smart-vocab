@@ -11,6 +11,28 @@ const ALLOWED_MODELS = new Set([
 ]);
 
 const MAX_BODY_BYTES = 600 * 1024;
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX_REQUESTS = 30;
+const ipBuckets = new Map();
+
+function checkRateLimit(ip) {
+  const now = Date.now();
+  if (ipBuckets.size > 2000) {
+    for (const [k, entry] of ipBuckets.entries()) {
+      if (now >= entry.resetAt) ipBuckets.delete(k);
+    }
+  }
+  const existing = ipBuckets.get(ip);
+  if (!existing || now >= existing.resetAt) {
+    ipBuckets.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
+  }
+  if (existing.count >= RATE_MAX_REQUESTS) {
+    return false;
+  }
+  existing.count += 1;
+  return true;
+}
 
 function getAllowedOrigin(request, env) {
   const origin = request.headers.get('Origin') || '';
@@ -75,6 +97,11 @@ export default {
 
     if (!allowedOrigin) {
       return jsonResponse({ error: 'Forbidden Origin' }, 403, '');
+    }
+
+    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (!checkRateLimit(clientIp)) {
+      return jsonResponse({ error: 'Too many requests, please wait a minute' }, 429, allowedOrigin);
     }
 
     if (!env.GEMINI_API_KEY) {
