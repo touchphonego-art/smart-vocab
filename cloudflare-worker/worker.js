@@ -4,11 +4,8 @@ const ALLOWED_ORIGINS = new Set([
   'http://127.0.0.1:8080'
 ]);
 
-const ALLOWED_MODELS = new Set([
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash'
-]);
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+const FLASH_MODEL_RE = /^gemini-\d+(?:\.\d+)?-flash(?:-lite|-preview|-\d{3})*$/;
 
 const MAX_BODY_BYTES = 600 * 1024;
 const RATE_WINDOW_MS = 60 * 1000;
@@ -126,7 +123,9 @@ export default {
       return jsonResponse({ error: 'Invalid JSON body' }, 400, allowedOrigin);
     }
 
-    const model = ALLOWED_MODELS.has(body?.model) ? body.model : 'gemini-2.5-flash';
+    const model = typeof body?.model === 'string' && FLASH_MODEL_RE.test(body.model)
+      ? body.model
+      : DEFAULT_MODEL;
     const contents = Array.isArray(body?.contents) ? body.contents : null;
     if (!contents || contents.length === 0) {
       return jsonResponse({ error: 'Missing contents array' }, 400, allowedOrigin);
