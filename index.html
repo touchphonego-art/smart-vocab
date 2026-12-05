@@ -102,9 +102,14 @@
         </div>
       </div>
 
-      <!-- Kid Quick Pills + Parent Settings Toggle -->
-      <div class="flex items-center gap-1.5 sm:gap-2 ml-auto">
-        <button type="button" id="star-badge-btn" onclick="openStatsModal()" class="min-h-[38px] px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-bold rounded-2xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center gap-1.5 shadow-xs transition shrink-0" title="ดูดาวสะสม เงินรางวัล (100 ดาว = 10 บาท) และถ้วยรางวัล">
+      <!-- Kid Quick Pills + Player Profile + Leaderboard + Parent Settings Toggle -->
+      <div class="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 ml-auto">
+        <button type="button" id="player-badge-btn" onclick="openPlayerModal()" class="min-h-[36px] sm:min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-2xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 flex items-center gap-1.5 shadow-xs transition shrink-0" title="สลับผู้เล่น หรือเพิ่มชื่อใหม่">
+          <span id="player-badge-avatar">🦁</span>
+          <span id="player-badge-name" class="max-w-[80px] truncate">ผู้เล่น</span>
+        </button>
+
+        <button type="button" id="star-badge-btn" onclick="openStatsModal('rewards')" class="min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-bold rounded-2xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center gap-1.5 shadow-xs transition shrink-0" title="ดูดาวสะสม เงินรางวัล (100 ดาว = 10 บาท) และถ้วยรางวัล">
           <span>⭐</span>
           <span id="total-stars-num">0</span>
           <span class="hidden sm:inline">ดาว</span>
@@ -112,14 +117,19 @@
           <span class="text-emerald-700 font-extrabold whitespace-nowrap">฿<span id="total-baht-num">0.00</span></span>
         </button>
 
-        <button id="auto-speak-btn" onclick="toggleAutoSpeak()" class="min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-2xl border border-blue-200 bg-blue-50 text-blue-700 flex items-center gap-1.5 shadow-xs transition" title="เปิด/ปิดเสียงอ่านอัตโนมัติ">
+        <button type="button" id="leaderboard-badge-btn" onclick="openStatsModal('leaderboard')" class="min-h-[36px] sm:min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-2xl border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-800 flex items-center gap-1 shadow-xs transition shrink-0" title="กระดานอันดับ Leaderboard">
+          <span>🏆</span>
+          <span id="leaderboard-rank-num">#1</span>
+        </button>
+
+        <button id="auto-speak-btn" onclick="toggleAutoSpeak()" class="min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-2xl border border-blue-200 bg-blue-50 text-blue-700 flex items-center gap-1 shadow-xs transition shrink-0" title="เปิด/ปิดเสียงอ่านอัตโนมัติ">
           <svg class="w-4 h-4"><use href="#i-volume-2"/></svg>
           <span class="hidden sm:inline">เสียง:</span> <span id="auto-speak-label" class="font-bold">เปิด</span>
         </button>
 
-        <button type="button" id="parent-panel-btn" onclick="toggleParentPanel()" class="min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1.5 shadow-xs transition" title="ตั้งค่าเสียง ฟอนต์ ป.1 และเครื่องมือผู้ปกครอง">
+        <button type="button" id="parent-panel-btn" onclick="toggleParentPanel()" class="min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1.5 shadow-xs transition shrink-0" title="ตั้งค่าเสียง ฟอนต์ ป.1 และเครื่องมือผู้ปกครอง">
           <svg class="w-4 h-4 text-indigo-600"><use href="#i-sliders"/></svg>
-          <span>ตั้งค่า</span>
+          <span class="hidden sm:inline">ตั้งค่า</span>
         </button>
       </div>
     </div>
@@ -855,108 +865,204 @@
   <!-- Hidden Print-Only Worksheet Container -->
   <div id="print-area" class="hidden"></div>
 
-  <!-- Stats, Baht Wallet, Fun Trophies & Anti-Cheat Modal -->
+  <!-- Stats, Baht Wallet, Fun Trophies, Leaderboard & Anti-Cheat Modal -->
   <div id="stats-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
       <div class="flex items-center justify-between gap-2">
         <div>
           <h3 class="text-lg font-bold text-slate-800 flex items-center gap-2">
             <svg class="w-5 h-5 text-amber-600"><use href="#i-award"/></svg>
-            คลังรางวัล &amp; ถ้วยเกียรติยศของหนู
+            <span id="stats-modal-player-header">คลังรางวัล &amp; อันดับคะแนน</span>
           </h3>
-          <p class="text-[11px] font-semibold text-slate-500">อัตราแลกเปลี่ยน: <span class="text-emerald-700 font-bold">100 ดาว = 10 บาท</span> (1 ดาว = ฿0.10)</p>
+          <p class="text-[11px] font-semibold text-slate-500">100 ดาว = <span class="text-emerald-700 font-bold">10 บาท</span> • ตอบผิด <span class="text-rose-600 font-bold">-1 ดาว (-฿0.10)</span></p>
         </div>
         <button type="button" onclick="closeStatsModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition shrink-0" aria-label="ปิด">
           <svg class="w-4 h-4"><use href="#i-x"/></svg>
         </button>
       </div>
 
-      <!-- Stars, Baht Balance, Today Cap & Streak -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-        <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200">
-          <div class="text-xl font-black text-amber-700" id="modal-total-stars">0</div>
-          <div class="text-[11px] font-semibold text-amber-800">⭐ ดาวแลกได้</div>
+      <!-- Modal Tabs: Rewards vs Leaderboard -->
+      <div class="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
+        <button type="button" id="stats-tab-rewards-btn" onclick="switchStatsModalTab('rewards')" class="py-2 px-3 rounded-xl text-xs font-bold bg-white text-amber-800 shadow-xs transition">
+          🎁 รางวัล &amp; ถ้วยของหนู
+        </button>
+        <button type="button" id="stats-tab-leaderboard-btn" onclick="switchStatsModalTab('leaderboard')" class="py-2 px-3 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 transition">
+          🏆 กระดานผู้นำ Leaderboard
+        </button>
+      </div>
+
+      <!-- VIEW 1: Rewards & Trophies -->
+      <div id="stats-view-rewards" class="flex flex-col gap-4">
+        <!-- Stars, Baht Balance, Today Cap & Streak -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200">
+            <div class="text-xl font-black text-amber-700" id="modal-total-stars">0</div>
+            <div class="text-[11px] font-semibold text-amber-800">⭐ ดาวแลกได้</div>
+          </div>
+          <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
+            <div class="text-xl font-black text-emerald-700" id="modal-total-baht">฿0.00</div>
+            <div class="text-[11px] font-semibold text-emerald-800">💰 เงินรางวัล</div>
+          </div>
+          <div class="p-3 rounded-2xl bg-blue-50 border border-blue-200">
+            <div class="text-xl font-black text-blue-700"><span id="modal-today-stars">0</span><span class="text-xs font-semibold text-blue-500">/100</span></div>
+            <div class="text-[11px] font-semibold text-blue-800">✨ ดาววันนี้</div>
+          </div>
+          <div class="p-3 rounded-2xl bg-rose-50 border border-rose-200">
+            <div class="text-xl font-black text-rose-700" id="modal-streak-days">0</div>
+            <div class="text-[11px] font-semibold text-rose-800">🔥 วันต่อเนื่อง</div>
+          </div>
         </div>
-        <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
-          <div class="text-xl font-black text-emerald-700" id="modal-total-baht">฿0.00</div>
-          <div class="text-[11px] font-semibold text-emerald-800">💰 เงินรางวัล</div>
+
+        <!-- Rank & Next Trophy Progress Bar -->
+        <div class="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/90 via-orange-50/70 to-yellow-50/80 border border-amber-200 flex flex-col gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="font-bold text-amber-900 flex items-center gap-1.5">
+              <span id="modal-rank-icon" class="text-base">🌱</span>
+              <span>ระดับ: <span id="modal-rank-title">นักเรียนรู้มือใหม่</span></span>
+            </span>
+            <span id="modal-next-trophy-text" class="text-[11px] font-bold text-amber-700">อีก 5 ดาว รับถ้วยแรก!</span>
+          </div>
+          <div class="w-full h-2.5 bg-white/80 rounded-full overflow-hidden border border-amber-200/70">
+            <div id="modal-trophy-progress-bar" class="h-full bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 transition-all duration-300" style="width: 0%"></div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800/90 font-medium">
+            <span>คะแนนสะสมรวม: <b id="modal-lifetime-stars">0</b> ดาว</span>
+            <span>แลกเงินไปแล้ว: <b id="modal-redeemed-baht">฿0.00</b></span>
+          </div>
         </div>
-        <div class="p-3 rounded-2xl bg-blue-50 border border-blue-200">
-          <div class="text-xl font-black text-blue-700"><span id="modal-today-stars">0</span><span class="text-xs font-semibold text-blue-500">/100</span></div>
-          <div class="text-[11px] font-semibold text-blue-800">✨ ดาววันนี้</div>
+
+        <!-- 8 Fun Trophies -->
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-slate-600 uppercase tracking-wider">🏆 ถ้วยรางวัลความพยายาม</span>
+            <span id="modal-trophy-count-badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">0 / 8 ถ้วย</span>
+          </div>
+          <div id="trophies-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"></div>
         </div>
-        <div class="p-3 rounded-2xl bg-rose-50 border border-rose-200">
-          <div class="text-xl font-black text-rose-700" id="modal-streak-days">0</div>
-          <div class="text-[11px] font-semibold text-rose-800">🔥 วันต่อเนื่อง</div>
+
+        <!-- 4 Special Fun Mission Badges -->
+        <div class="flex flex-col gap-2">
+          <div class="text-xs font-bold text-slate-600 uppercase tracking-wider">🎖️ เหรียญตราภารกิจพิเศษ</div>
+          <div id="special-badges-grid" class="grid grid-cols-2 gap-2 text-xs"></div>
+        </div>
+
+        <!-- Parent Redeem & Anti-Cheat Integrity Box -->
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col gap-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span id="anti-cheat-status-badge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
+              🛡️ ระบบป้องกันโกง: ปกติ
+            </span>
+            <button type="button" id="parent-lock-toggle-btn" onclick="toggleParentLockFromModal()" class="px-3 py-1 rounded-xl text-xs font-bold border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 transition">
+              🔓 ปลดล็อกผู้ปกครอง
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="redeem-10baht-btn" onclick="redeemStarsForBaht(100)" class="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-bold text-xs transition shadow-xs">
+              🎁 แลกเงิน ฿10 (-100 ดาว)
+            </button>
+            <button type="button" id="redeem-all-btn" onclick="redeemAllAvailableBaht()" class="py-2 px-3 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-200 disabled:opacity-45 disabled:cursor-not-allowed text-emerald-700 font-bold text-xs transition">
+              แลกยอดทั้งหมด
+            </button>
+            <button type="button" onclick="promptSetParentPin()" class="py-2 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-xs transition">
+              🔑 ตั้ง PIN ผู้ปกครอง
+            </button>
+          </div>
+
+          <div class="text-[11px] text-slate-500 leading-relaxed">
+            • ป้องกันโกง: ตอบผิด <b>-1 ดาว</b>, จำกัด <b>100 ดาว/วัน</b>, คำเดิมได้ดาวไม่ซ้ำต่อโหมดในวันเดียว, ห้ามทาบเฉลยเอาดาว, บัตรคำ/คำสร้างเองไม่คิดเงิน และตรวจลายเซ็นกันแก้คะแนน
+          </div>
+
+          <div id="reward-audit-log" class="max-h-28 overflow-y-auto bg-white rounded-xl border border-slate-200 p-2 text-[11px] text-slate-600 divide-y divide-slate-100"></div>
         </div>
       </div>
 
-      <!-- Rank & Next Trophy Progress Bar -->
-      <div class="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/90 via-orange-50/70 to-yellow-50/80 border border-amber-200 flex flex-col gap-2">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span class="font-bold text-amber-900 flex items-center gap-1.5">
-            <span id="modal-rank-icon" class="text-base">🌱</span>
-            <span>ระดับ: <span id="modal-rank-title">นักเรียนรู้มือใหม่</span></span>
-          </span>
-          <span id="modal-next-trophy-text" class="text-[11px] font-bold text-amber-700">อีก 5 ดาว รับถ้วยแรก!</span>
-        </div>
-        <div class="w-full h-2.5 bg-white/80 rounded-full overflow-hidden border border-amber-200/70">
-          <div id="modal-trophy-progress-bar" class="h-full bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 transition-all duration-300" style="width: 0%"></div>
-        </div>
-        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800/90 font-medium">
-          <span>สะสมรวมทั้งหมด: <b id="modal-lifetime-stars">0</b> ดาว</span>
-          <span>แลกเงินไปแล้ว: <b id="modal-redeemed-baht">฿0.00</b></span>
-        </div>
-      </div>
-
-      <!-- 8 Fun Trophies -->
-      <div class="flex flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-bold text-slate-600 uppercase tracking-wider">🏆 ถ้วยรางวัลความพยายาม</span>
-          <span id="modal-trophy-count-badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">0 / 8 ถ้วย</span>
-        </div>
-        <div id="trophies-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"></div>
-      </div>
-
-      <!-- 4 Special Fun Mission Badges -->
-      <div class="flex flex-col gap-2">
-        <div class="text-xs font-bold text-slate-600 uppercase tracking-wider">🎖️ เหรียญตราภารกิจพิเศษ</div>
-        <div id="special-badges-grid" class="grid grid-cols-2 gap-2 text-xs"></div>
-      </div>
-
-      <!-- Parent Redeem & Anti-Cheat Integrity Box -->
-      <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col gap-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span id="anti-cheat-status-badge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
-            🛡️ ระบบป้องกันโกง: ปกติ
-          </span>
-          <button type="button" id="parent-lock-toggle-btn" onclick="toggleParentLockFromModal()" class="px-3 py-1 rounded-xl text-xs font-bold border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 transition">
-            🔓 ปลดล็อกผู้ปกครอง
+      <!-- VIEW 2: Leaderboard -->
+      <div id="stats-view-leaderboard" class="hidden flex flex-col gap-3">
+        <div class="p-3 rounded-2xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 border border-purple-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-extrabold text-purple-900">🏆 ตารางแข่งคะแนนคนเก่ง</div>
+            <div class="text-[11px] text-purple-700">จัดอันดับจากคะแนนสะสมรวม (ตอบผิดโดนหัก -1 ดาว!)</div>
+          </div>
+          <button type="button" onclick="openPlayerModal()" class="px-3 py-1.5 rounded-xl bg-white hover:bg-purple-100 border border-purple-200 text-purple-800 text-xs font-bold transition shadow-xs">
+            ➕ เพิ่ม/สลับผู้เล่น
           </button>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <button type="button" id="redeem-10baht-btn" onclick="redeemStarsForBaht(100)" class="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-bold text-xs transition shadow-xs">
-            🎁 แลกเงิน ฿10 (-100 ดาว)
-          </button>
-          <button type="button" id="redeem-all-btn" onclick="redeemAllAvailableBaht()" class="py-2 px-3 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-200 disabled:opacity-45 disabled:cursor-not-allowed text-emerald-700 font-bold text-xs transition">
-            แลกยอดทั้งหมด
-          </button>
-          <button type="button" onclick="promptSetParentPin()" class="py-2 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-xs transition">
-            🔑 ตั้ง PIN ผู้ปกครอง
-          </button>
-        </div>
+        <div id="leaderboard-list" class="flex flex-col gap-2"></div>
 
-        <div class="text-[11px] text-slate-500 leading-relaxed">
-          • ป้องกันโกง: จำกัด <b>100 ดาว/วัน</b> (฿10/วัน), คำเดิมได้ดาวไม่ซ้ำต่อโหมดในวันเดียว, ห้ามทาบเฉลยเพื่อเอาดาว, บัตรคำ/คำสร้างเองไม่คิดเป็นเงิน และตรวจลายเซ็นกันแก้คะแนน
+        <!-- Cross-device Challenge Share Box (Tamper-Proof Signed Code) -->
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col gap-2">
+          <div class="text-xs font-bold text-slate-700">⚔️ ท้าแข่งกับเพื่อนคนละเครื่อง (ส่งรหัสคะแนนที่ป้องกันปลอมแปลง)</div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" onclick="copyMyChallengeCode()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-xs">
+              📤 คัดลอกรหัสคะแนนของฉัน
+            </button>
+          </div>
+          <div class="flex gap-2">
+            <input type="text" id="rival-challenge-input" autocomplete="off" spellcheck="false"
+                   placeholder="วางรหัส SVRANK1... ของเพื่อนที่นี่เพื่อเทียบอันดับ"
+                   class="flex-1 min-w-0 px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:border-purple-500 focus:outline-none" />
+            <button type="button" onclick="importRivalChallengeCode()" class="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition shrink-0">
+              เพิ่มเพื่อน
+            </button>
+          </div>
+          <div id="challenge-status-text" class="hidden text-xs font-semibold px-2.5 py-1.5 rounded-xl"></div>
         </div>
-
-        <div id="reward-audit-log" class="max-h-28 overflow-y-auto bg-white rounded-xl border border-slate-200 p-2 text-[11px] text-slate-600 divide-y divide-slate-100"></div>
       </div>
 
       <button type="button" onclick="closeStatsModal()" class="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition">
         ปิดหน้าต่าง
       </button>
+    </div>
+  </div>
+
+  <!-- Player Name & Profile Picker Modal (Shown before entry if no active player) -->
+  <div id="player-login-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-indigo-200 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h3 class="text-lg sm:text-xl font-extrabold text-slate-800">👋 สวัสดี! หนูชื่ออะไรเอ่ย?</h3>
+          <p class="text-xs text-slate-500 mt-0.5">กรอกชื่อเพื่อเก็บสถิติ ดาว เงินรางวัล และขึ้น Leaderboard แข่งกัน!</p>
+        </div>
+        <button type="button" id="player-modal-close-btn" onclick="closePlayerModal()" class="hidden p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition shrink-0" aria-label="ปิด">
+          <svg class="w-4 h-4"><use href="#i-x"/></svg>
+        </button>
+      </div>
+
+      <!-- Existing Saved Players Quick Pick -->
+      <div id="saved-players-section" class="hidden flex flex-col gap-1.5">
+        <div class="text-xs font-bold text-slate-600">ผู้เล่นที่บันทึกไว้ (แตะเพื่อเข้าเล่นต่อ):</div>
+        <div id="saved-players-list" class="flex flex-wrap gap-2"></div>
+      </div>
+
+      <!-- Avatar Picker -->
+      <div class="flex flex-col gap-1.5">
+        <div class="text-xs font-bold text-slate-600">เลือกตัวละครประจำตัว:</div>
+        <div id="avatar-picker-grid" class="grid grid-cols-8 gap-1.5">
+          <button type="button" onclick="selectLoginAvatar('🦁', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-indigo-500 bg-indigo-50 transition">🦁</button>
+          <button type="button" onclick="selectLoginAvatar('🐯', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 transition">🐯</button>
+          <button type="button" onclick="selectLoginAvatar('🐰', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 transition">🐰</button>
+          <button type="button" onclick="selectLoginAvatar('🐼', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 transition">🐼</button>
+          <button type="button" onclick="selectLoginAvatar('🦊', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 transition">🦊</button>
+          <button type="button" onclick="selectLoginAvatar('🐸', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 transition">🐸</button>
+          <button type="button" onclick="selectLoginAvatar('🦄', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 transition">🦄</button>
+          <button type="button" onclick="selectLoginAvatar('🐣', this)" class="avatar-opt p-1.5 text-xl rounded-xl border-2 border-slate-200 bg-slate-50 hover:bg-slate-100 transition">🐣</button>
+        </div>
+      </div>
+
+      <form onsubmit="submitPlayerLogin(event)" class="flex flex-col gap-3">
+        <div>
+          <label for="player-name-input" class="block text-xs font-bold text-slate-600 mb-1">ชื่อเล่นของผู้เล่นใหม่ (หรือพิมพ์ชื่อเดิมเพื่อเข้าต่อ)</label>
+          <input type="text" id="player-name-input" maxlength="20" autocomplete="off"
+                 placeholder="เช่น น้องมะลิ, พี่ต้นกล้า..."
+                 class="w-full px-4 py-2.5 text-base font-bold rounded-2xl border-2 border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-100 text-slate-800" />
+          <div id="player-login-error" class="hidden text-xs font-semibold text-rose-600 mt-1"></div>
+        </div>
+        <button type="submit" class="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold text-base shadow-lg shadow-blue-500/25 transition">
+          🚀 เริ่มฝึกเลย!
+        </button>
+      </form>
     </div>
   </div>
 

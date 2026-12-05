@@ -60,9 +60,20 @@ const DAILY_STAR_CAP = 100;
 const MIN_SOLVE_MS = 800;
 const PROGRESS_STORAGE_KEY = 'smartvocab_progress_v1';
 const PROGRESS_BACKUP_KEY = 'smartvocab_progress_backup_v1';
+const PLAYERS_DB_KEY = 'smartvocab_players_v1';
+const PLAYERS_DB_BACKUP_KEY = 'smartvocab_players_backup_v1';
 const CUSTOM_VOCAB_STORAGE_KEY = 'smartvocab_custom_categories_v1';
 const PARENT_UNLOCK_DURATION_MS = 15 * 60 * 1000;
 let customCategories = [];
+let playersDb = {
+  activePlayerId: '',
+  legacyMigrated: false,
+  players: {},
+  rivals: [],
+  dbSig: ''
+};
+let selectedLoginAvatar = '🦁';
+let statsModalTab = 'rewards';
 let tamperDetected = false;
 let parentUnlockedUntil = 0;
 let parentLockAction = null;
@@ -88,7 +99,9 @@ let userProgress = {
     streakDays: 0,
     ocrPasses: 0,
     bestCombo: 0,
-    currentCombo: 0
+    currentCombo: 0,
+    totalCorrect: 0,
+    totalWrong: 0
   },
   rewardLog: [],
   parentPinHash: '',
@@ -2047,9 +2060,11 @@ function onFontChange() {
 // Initialization & Category / Range Filtering
 // ============================================================================
 window.addEventListener('DOMContentLoaded', () => {
-  loadCustomCategories();
-  prepareVocabIndex();
-  loadUserProgress();
+  try {
+    loadCustomCategories();
+    prepareVocabIndex();
+    loadUserProgress();
+  } catch (_) {}
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -2090,6 +2105,10 @@ window.addEventListener('DOMContentLoaded', () => {
   CanvasManager.init();
   initCategories();
   populateVoiceSelect();
+
+  if (!playersDb.activePlayerId || !playersDb.players[playersDb.activePlayerId]) {
+    openPlayerModal(true);
+  }
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#dictation-search-jump') && !e.target.closest('#dictation-jump-dropdown')) {
@@ -2175,10 +2194,23 @@ function computeProgressSignature(progressObj) {
     st: Number(s.streakDays) || 0,
     oc: Number(s.ocrPasses) || 0,
     bc: Number(s.bestCombo) || 0,
+    tc: Number(s.totalCorrect) || 0,
+    tw: Number(s.totalWrong) || 0,
     p: progressObj.parentPinHash || '',
     e: progressObj.earnedToday || { date: '', byWord: {} }
   });
   return `sv1_${mixerHash(payload, 0x811c9dc5)}_${mixerHash('smartvocab-guard:' + payload, 0x9e3779b1)}`;
+}
+
+function computePlayersDbSignature(db) {
+  const playerSigs = Object.keys(db.players || {}).sort().map((id) => {
+    const p = db.players[id];
+    const sig = computeProgressSignature(p.progress || getDefaultProgress());
+    return `${id}:${p.name}:${p.avatar}:${sig}`;
+  });
+  const rivalSigs = (db.rivals || []).map((r) => `${r.id}:${r.name}:${r.lifetimeStars}:${r.stars}:${r.accuracy}:${r.bestCombo}`);
+  const raw = JSON.stringify({ act: db.activePlayerId || '', leg: Boolean(db.legacyMigrated), p: playerSigs, r: rivalSigs });
+  return `svdb_${mixerHash(raw, 0x2f6e2b1)}_${mixerHash('sv-db:' + raw, 0x517cc1b7)}`;
 }
 
 function hashPinStr(pin) {
@@ -2200,7 +2232,9 @@ function getDefaultProgress() {
       streakDays: 0,
       ocrPasses: 0,
       bestCombo: 0,
-      currentCombo: 0
+      currentCombo: 0,
+      totalCorrect: 0,
+      totalWrong: 0
     },
     rewardLog: [],
     parentPinHash: '',
@@ -2226,7 +2260,9 @@ function hydrateVerifiedProgress(parsed) {
     streakDays: Math.max(0, Math.floor(Number(ps.streakDays) || 0)),
     ocrPasses: Math.max(0, Math.floor(Number(ps.ocrPasses) || 0)),
     bestCombo: Math.max(0, Math.floor(Number(ps.bestCombo) || 0)),
-    currentCombo: Math.max(0, Math.floor(Number(ps.currentCombo) || 0))
+    currentCombo: Math.max(0, Math.floor(Number(ps.currentCombo) || 0)),
+    totalCorrect: Math.max(0, Math.floor(Number(ps.totalCorrect) || 0)),
+    totalWrong: Math.max(0, Math.floor(Number(ps.totalWrong) || 0))
   };
   base.rewardLog = Array.isArray(parsed.rewardLog) ? parsed.rewardLog.slice(0, 25) : [];
   base.parentPinHash = String(parsed.parentPinHash || '');
@@ -2234,71 +2270,127 @@ function hydrateVerifiedProgress(parsed) {
   return base;
 }
 
-function loadUserProgress() {
-  tamperDetected = false;
-  let loaded = null;
+function normalizeDateAndDailyState(prog) {
+  const today = getTodayDateStr();
+  if (prog.stats.highestDateSeen && today < prog.stats.highestDateSeen) {
+    prog.stats.starsToday = DAILY_STAR_CAP;
+  } else {
+    prog.stats.highestDateSeen = today;
+  }
+  if (prog.stats.lastActiveDate && prog.stats.lastActiveDate !== today) {
+    prog.stats.starsToday = 0;
+  }
+  if (prog.earnedToday.date !== today) {
+    prog.earnedToday = { date: today, byWord: {} };
+  }
+}
+
+function tryReadVerifiedLegacyProgress() {
   try {
     const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        const candidate = hydrateVerifiedProgress(parsed);
-        if (candidate.integritySig) {
-          if (candidate.integritySig === computeProgressSignature(candidate)) {
-            loaded = candidate;
-          } else {
-            tamperDetected = true;
-          }
-        } else if (candidate.stats.totalStars <= 200) {
-          // One-time clean migration from pre-v16 progress
-          loaded = candidate;
-        } else {
-          tamperDetected = true;
-        }
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const c = hydrateVerifiedProgress(parsed);
+    if (c.integritySig) {
+      if (c.integritySig === computeProgressSignature(c)) return c;
+      tamperDetected = true;
+      return null;
+    }
+    if (c.stats.totalStars <= 200) return c;
+    tamperDetected = true;
+  } catch (_) {}
+  return null;
+}
+
+function savePlayersDb() {
+  try {
+    if (playersDb.activePlayerId && playersDb.players[playersDb.activePlayerId]) {
+      userProgress.integritySig = computeProgressSignature(userProgress);
+      playersDb.players[playersDb.activePlayerId].progress = hydrateVerifiedProgress(userProgress);
+      playersDb.players[playersDb.activePlayerId].progress.integritySig = userProgress.integritySig;
+    }
+    playersDb.dbSig = computePlayersDbSignature(playersDb);
+    const jsonStr = JSON.stringify(playersDb);
+    localStorage.setItem(PLAYERS_DB_KEY, jsonStr);
+    localStorage.setItem(PLAYERS_DB_BACKUP_KEY, jsonStr);
+  } catch (_) {}
+}
+
+function loadUserProgress() {
+  tamperDetected = false;
+  let db = null;
+
+  const parseDbCandidate = (rawStr) => {
+    if (!rawStr) return null;
+    const parsed = JSON.parse(rawStr);
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.players !== 'object') return null;
+    const hydratedPlayers = {};
+    for (const id of Object.keys(parsed.players)) {
+      const p = parsed.players[id];
+      if (!p || !p.name) continue;
+      hydratedPlayers[id] = {
+        id: String(p.id || id),
+        name: String(p.name).slice(0, 20),
+        avatar: String(p.avatar || '🦁'),
+        createdAt: String(p.createdAt || getTodayDateStr()),
+        progress: hydrateVerifiedProgress(p.progress || {})
+      };
+    }
+    return {
+      activePlayerId: String(parsed.activePlayerId || ''),
+      legacyMigrated: Boolean(parsed.legacyMigrated),
+      players: hydratedPlayers,
+      rivals: Array.isArray(parsed.rivals) ? parsed.rivals.slice(0, 40) : [],
+      dbSig: String(parsed.dbSig || '')
+    };
+  };
+
+  try {
+    const rawDb = localStorage.getItem(PLAYERS_DB_KEY);
+    if (rawDb) {
+      const cand = parseDbCandidate(rawDb);
+      if (cand && cand.dbSig === computePlayersDbSignature(cand)) {
+        db = cand;
+      } else if (cand) {
+        tamperDetected = true;
       }
     }
   } catch (_) {}
 
-  if (!loaded && tamperDetected) {
+  if (!db && tamperDetected) {
     try {
-      const backupRaw = localStorage.getItem(PROGRESS_BACKUP_KEY);
+      const backupRaw = localStorage.getItem(PLAYERS_DB_BACKUP_KEY);
       if (backupRaw) {
-        const bp = JSON.parse(backupRaw);
-        const bc = hydrateVerifiedProgress(bp);
-        if (bc.integritySig && bc.integritySig === computeProgressSignature(bc)) {
-          loaded = bc;
+        const bc = parseDbCandidate(backupRaw);
+        if (bc && bc.dbSig === computePlayersDbSignature(bc)) {
+          db = bc;
         }
       }
     } catch (_) {}
   }
 
-  userProgress = loaded || getDefaultProgress();
+  playersDb = db || { activePlayerId: '', legacyMigrated: false, players: {}, rivals: [], dbSig: '' };
+
+  if (playersDb.activePlayerId && playersDb.players[playersDb.activePlayerId]) {
+    userProgress = hydrateVerifiedProgress(playersDb.players[playersDb.activePlayerId].progress);
+  } else {
+    const legacy = tryReadVerifiedLegacyProgress();
+    userProgress = legacy || getDefaultProgress();
+  }
 
   if (tamperDetected) {
     userProgress.rewardLog.unshift({
       ts: getTodayDateStr(),
       badge: '🚨 ป้องกันโกง',
-      text: 'ตรวจพบการดัดแปลงข้อมูลคะแนนในเครื่อง ระบบกู้คืนยอดที่ถูกต้องแล้ว'
+      text: 'ตรวจพบการดัดแปลงข้อมูลคะแนน ระบบกู้คืนยอดที่ถูกต้องแล้ว'
     });
     userProgress.rewardLog = userProgress.rewardLog.slice(0, 25);
   }
 
-  const today = getTodayDateStr();
-  if (userProgress.stats.highestDateSeen && today < userProgress.stats.highestDateSeen) {
-    // System clock rolled backwards: block farming by clamping today's stars
-    userProgress.stats.starsToday = DAILY_STAR_CAP;
-  } else {
-    userProgress.stats.highestDateSeen = today;
-  }
-
-  if (userProgress.stats.lastActiveDate && userProgress.stats.lastActiveDate !== today) {
-    userProgress.stats.starsToday = 0;
-  }
-  if (userProgress.earnedToday.date !== today) {
-    userProgress.earnedToday = { date: today, byWord: {} };
-  }
-
+  normalizeDateAndDailyState(userProgress);
   saveUserProgress();
+  updatePlayerHeaderUI();
   updateStarBadgeUI();
 }
 
@@ -2308,7 +2400,161 @@ function saveUserProgress() {
     const serialized = JSON.stringify(userProgress);
     localStorage.setItem(PROGRESS_STORAGE_KEY, serialized);
     localStorage.setItem(PROGRESS_BACKUP_KEY, serialized);
+    savePlayersDb();
+    updateLeaderboardRankBadge();
   } catch (_) {}
+}
+
+function updatePlayerHeaderUI() {
+  const p = playersDb.activePlayerId ? playersDb.players[playersDb.activePlayerId] : null;
+  const avEl = document.getElementById('player-badge-avatar');
+  const nameEl = document.getElementById('player-badge-name');
+  if (avEl) avEl.textContent = p ? p.avatar : '🦁';
+  if (nameEl) nameEl.textContent = p ? p.name : 'ตั้งชื่อ';
+  updateLeaderboardRankBadge();
+}
+
+function isPlayerModalOpen() {
+  const modal = document.getElementById('player-login-modal');
+  return Boolean(modal && !modal.classList.contains('hidden'));
+}
+
+function selectLoginAvatar(avatar, btnEl) {
+  selectedLoginAvatar = avatar;
+  document.querySelectorAll('.avatar-opt').forEach(b => {
+    b.classList.remove('border-indigo-500', 'bg-indigo-50');
+    b.classList.add('border-slate-200', 'bg-slate-50');
+  });
+  if (btnEl) {
+    btnEl.classList.remove('border-slate-200', 'bg-slate-50');
+    btnEl.classList.add('border-indigo-500', 'bg-indigo-50');
+  }
+  AudioEngine.click();
+}
+
+function openPlayerModal(required = false) {
+  const modal = document.getElementById('player-login-modal');
+  const closeBtn = document.getElementById('player-modal-close-btn');
+  const savedSection = document.getElementById('saved-players-section');
+  const savedList = document.getElementById('saved-players-list');
+  const errEl = document.getElementById('player-login-error');
+  const inputEl = document.getElementById('player-name-input');
+  if (!modal) return;
+
+  if (errEl) errEl.classList.add('hidden');
+  if (inputEl) inputEl.value = '';
+  const hasActive = Boolean(playersDb.activePlayerId && playersDb.players[playersDb.activePlayerId]);
+  if (closeBtn) closeBtn.classList.toggle('hidden', required || !hasActive);
+
+  const playerIds = Object.keys(playersDb.players || {});
+  if (savedSection && savedList) {
+    if (playerIds.length > 0) {
+      savedSection.classList.remove('hidden');
+      savedList.innerHTML = playerIds.map(id => {
+        const pl = playersDb.players[id];
+        const isCur = id === playersDb.activePlayerId;
+        const lifeStars = pl.progress?.stats?.lifetimeStars || 0;
+        return `
+          <button type="button" onclick="switchPlayerProfile('${escapeHtml(id)}')" class="px-3 py-1.5 rounded-2xl border text-xs font-bold flex items-center gap-1.5 transition ${
+            isCur
+              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+              : 'bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200'
+          }">
+            <span>${escapeHtml(pl.avatar)}</span>
+            <span>${escapeHtml(pl.name)}</span>
+            <span class="opacity-80 text-[11px]">(⭐${lifeStars})</span>
+          </button>
+        `;
+      }).join('');
+    } else {
+      savedSection.classList.add('hidden');
+      savedList.innerHTML = '';
+    }
+  }
+
+  modal.classList.remove('hidden');
+  setTimeout(() => inputEl?.focus(), 60);
+}
+
+function closePlayerModal() {
+  if (!playersDb.activePlayerId || !playersDb.players[playersDb.activePlayerId]) return;
+  document.getElementById('player-login-modal')?.classList.add('hidden');
+}
+
+function activatePlayerProfile(playerId) {
+  const pl = playersDb.players[playerId];
+  if (!pl) return;
+  parentUnlockedUntil = 0;
+  playersDb.activePlayerId = playerId;
+  userProgress = hydrateVerifiedProgress(pl.progress);
+  normalizeDateAndDailyState(userProgress);
+  saveUserProgress();
+  updatePlayerHeaderUI();
+  updateStarBadgeUI();
+  updateWeakModeButtonUI();
+  updateProgressBadges();
+  document.getElementById('player-login-modal')?.classList.add('hidden');
+  refreshActiveTab();
+}
+
+function switchPlayerProfile(playerId) {
+  if (!playersDb.players[playerId]) return;
+  saveUserProgress();
+  activatePlayerProfile(playerId);
+  const pl = playersDb.players[playerId];
+  AudioEngine.click();
+  showStarToast(`${pl.avatar} สลับมาเป็น "${pl.name}" แล้วครับ!`);
+}
+
+function submitPlayerLogin(e) {
+  if (e) e.preventDefault();
+  const inputEl = document.getElementById('player-name-input');
+  const errEl = document.getElementById('player-login-error');
+  const rawName = (inputEl?.value || '').trim().replace(/\s+/g, ' ');
+
+  if (!rawName) {
+    if (errEl) {
+      errEl.textContent = 'กรุณาพิมพ์ชื่อเล่นของหนูก่อนเริ่มนะครับ';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  saveUserProgress();
+  const existingId = Object.keys(playersDb.players).find(
+    id => playersDb.players[id].name.toLowerCase() === rawName.toLowerCase()
+  );
+
+  if (existingId) {
+    playersDb.players[existingId].avatar = selectedLoginAvatar || playersDb.players[existingId].avatar;
+    activatePlayerProfile(existingId);
+    AudioEngine.correct();
+    showStarToast(`${playersDb.players[existingId].avatar} ยินดีต้อนรับกลับมา "${playersDb.players[existingId].name}"!`);
+    return;
+  }
+
+  const newId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  let initialProgress = getDefaultProgress();
+
+  if (!playersDb.legacyMigrated) {
+    const legacy = tryReadVerifiedLegacyProgress();
+    if (legacy && (legacy.stats.totalStars > 0 || Object.keys(legacy.mastered).length > 0)) {
+      initialProgress = legacy;
+    }
+    playersDb.legacyMigrated = true;
+  }
+
+  playersDb.players[newId] = {
+    id: newId,
+    name: rawName.slice(0, 20),
+    avatar: selectedLoginAvatar || '🦁',
+    createdAt: getTodayDateStr(),
+    progress: initialProgress
+  };
+
+  activatePlayerProfile(newId);
+  AudioEngine.celebrate();
+  showStarToast(`🎉 ยินดีต้อนรับ "${rawName}" เข้าสู่ SmartVocab!`);
 }
 
 function getCurrentRank(lifetimeStars) {
@@ -2364,6 +2610,25 @@ function addStar(points = 1, logInfo = null) {
     AudioEngine.celebrate();
     showStarToast(`${unlocked.icon} ปลดล็อกถ้วยใหม่ "${unlocked.title}"! (${unlocked.desc})`);
   }
+}
+
+function deductStar(points = 1, logInfo = null) {
+  if (points <= 0) return false;
+  const stats = userProgress.stats;
+  const hadStars = (stats.totalStars || 0) > 0;
+  const prevTotal = stats.totalStars || 0;
+  const actualDeduct = Math.min(prevTotal, points);
+
+  stats.totalStars = Math.max(0, prevTotal - points);
+  stats.starsToday = Math.max(0, (stats.starsToday || 0) - actualDeduct);
+  const minLifetime = stats.redeemedStars || 0;
+  stats.lifetimeStars = Math.max(minLifetime, (stats.lifetimeStars || 0) - actualDeduct);
+
+  if (logInfo && actualDeduct > 0) {
+    appendRewardLog(logInfo.badge || '💔 -1', logInfo.text || 'ตอบผิด (หักดาว)');
+  }
+  updateStarBadgeUI();
+  return actualDeduct > 0 || hadStars;
 }
 
 function showStarToast(msg) {
@@ -2539,7 +2804,262 @@ function celebrateTrophy(stars) {
   showStarToast(`${m.icon} ${m.title}: ${m.praise}`);
 }
 
-function openStatsModal() {
+function getAccuracyPercent(stats) {
+  const c = stats?.totalCorrect || 0;
+  const w = stats?.totalWrong || 0;
+  return c + w === 0 ? 100 : Math.round((c / (c + w)) * 100);
+}
+
+function buildLeaderboardEntries() {
+  const entries = [];
+  const activeId = playersDb.activePlayerId;
+
+  Object.keys(playersDb.players || {}).forEach((id) => {
+    const pl = playersDb.players[id];
+    const p = id === activeId ? userProgress : pl.progress;
+    const s = p?.stats || {};
+    const lifetime = Math.max(s.totalStars || 0, s.lifetimeStars || 0);
+    const rank = getCurrentRank(lifetime);
+    entries.push({
+      id,
+      name: pl.name,
+      avatar: pl.avatar,
+      stars: s.totalStars || 0,
+      lifetimeStars: lifetime,
+      accuracy: getAccuracyPercent(s),
+      bestCombo: s.bestCombo || 0,
+      streakDays: s.streakDays || 0,
+      trophies: TROPHY_MILESTONES.filter(m => lifetime >= m.stars).length,
+      rankIcon: rank.icon,
+      rankTitle: rank.title,
+      isCurrent: id === activeId,
+      isRival: false
+    });
+  });
+
+  (playersDb.rivals || []).forEach((r) => {
+    const rank = getCurrentRank(r.lifetimeStars || 0);
+    entries.push({
+      id: r.id,
+      name: r.name,
+      avatar: r.avatar || '🦊',
+      stars: r.stars || 0,
+      lifetimeStars: r.lifetimeStars || 0,
+      accuracy: r.accuracy ?? 100,
+      bestCombo: r.bestCombo || 0,
+      streakDays: r.streakDays || 0,
+      trophies: TROPHY_MILESTONES.filter(m => (r.lifetimeStars || 0) >= m.stars).length,
+      rankIcon: rank.icon,
+      rankTitle: rank.title,
+      isCurrent: false,
+      isRival: true
+    });
+  });
+
+  entries.sort((a, b) =>
+    (b.lifetimeStars - a.lifetimeStars) ||
+    (b.accuracy - a.accuracy) ||
+    (b.bestCombo - a.bestCombo) ||
+    (b.stars - a.stars)
+  );
+  return entries;
+}
+
+function updateLeaderboardRankBadge() {
+  const el = document.getElementById('leaderboard-rank-num');
+  if (!el) return;
+  const list = buildLeaderboardEntries();
+  const idx = list.findIndex(e => e.isCurrent);
+  el.textContent = idx >= 0 ? `#${idx + 1}` : '#1';
+}
+
+function renderLeaderboard() {
+  const container = document.getElementById('leaderboard-list');
+  if (!container) return;
+  const entries = buildLeaderboardEntries();
+  if (entries.length === 0) {
+    container.innerHTML = '<div class="p-4 text-center text-xs text-slate-400">ยังไม่มีข้อมูลผู้เล่น</div>';
+    return;
+  }
+
+  container.innerHTML = entries.map((e, i) => {
+    const pos = i + 1;
+    const medal = pos === 1 ? '🥇' : (pos === 2 ? '🥈' : (pos === 3 ? '🥉' : `#${pos}`));
+    const cardCls = e.isCurrent
+      ? 'bg-gradient-to-r from-indigo-50 to-purple-50 border-indigo-300 ring-2 ring-indigo-200'
+      : (pos === 1 ? 'bg-amber-50/70 border-amber-200' : 'bg-white border-slate-200');
+    const removeBtn = e.isRival
+      ? `<button type="button" onclick="removeRival('${escapeHtml(e.id)}')" class="ml-1 text-[10px] text-rose-500 hover:text-rose-700 font-bold" title="ลบเพื่อนคนนี้">✕</button>`
+      : '';
+    return `
+      <div class="p-3 rounded-2xl border ${cardCls} flex items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 text-center font-black text-base shrink-0">${medal}</div>
+          <div class="text-2xl shrink-0">${escapeHtml(e.avatar)}</div>
+          <div class="min-w-0">
+            <div class="text-xs sm:text-sm font-extrabold text-slate-800 flex items-center gap-1.5 flex-wrap">
+              <span class="truncate">${escapeHtml(e.name)}</span>
+              ${e.isCurrent ? '<span class="px-1.5 py-0.5 text-[10px] rounded-md bg-indigo-600 text-white font-bold">คุณ</span>' : ''}
+              ${e.isRival ? '<span class="px-1.5 py-0.5 text-[10px] rounded-md bg-purple-100 text-purple-700 font-bold">เพื่อนต่างเครื่อง</span>' : ''}
+              ${removeBtn}
+            </div>
+            <div class="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
+              <span>${e.rankIcon} ${escapeHtml(e.rankTitle)}</span>
+              <span>• แม่นยำ ${e.accuracy}%</span>
+              <span>• 🏆 ${e.trophies}/8</span>
+            </div>
+          </div>
+        </div>
+        <div class="text-right shrink-0">
+          <div class="text-sm sm:text-base font-black text-amber-700">⭐ ${e.lifetimeStars}</div>
+          <div class="text-[11px] font-bold text-emerald-700">฿${formatBaht(e.stars)}</div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function removeRival(rivalId) {
+  playersDb.rivals = (playersDb.rivals || []).filter(r => r.id !== rivalId);
+  savePlayersDb();
+  renderLeaderboard();
+  updateLeaderboardRankBadge();
+  AudioEngine.click();
+}
+
+function encodeUtf8Base64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function decodeUtf8Base64(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function signChallengePayload(jsonPayload) {
+  return `${mixerHash('svrank1:' + jsonPayload, 0x811c9dc5)}${mixerHash('salt:' + jsonPayload, 0x517cc1b7)}`;
+}
+
+function showChallengeStatus(msg, isError = false) {
+  const el = document.getElementById('challenge-status-text');
+  if (!el) return;
+  el.classList.remove('hidden', 'bg-emerald-50', 'text-emerald-700', 'bg-rose-50', 'text-rose-700');
+  el.classList.add(isError ? 'bg-rose-50' : 'bg-emerald-50', isError ? 'text-rose-700' : 'text-emerald-700');
+  el.textContent = msg;
+}
+
+function copyMyChallengeCode() {
+  const pl = playersDb.activePlayerId ? playersDb.players[playersDb.activePlayerId] : null;
+  if (!pl) return;
+  const s = userProgress.stats;
+  const payloadObj = {
+    n: pl.name,
+    a: pl.avatar,
+    ls: Math.max(s.totalStars || 0, s.lifetimeStars || 0),
+    st: s.totalStars || 0,
+    ac: getAccuracyPercent(s),
+    bc: s.bestCombo || 0,
+    sd: s.streakDays || 0
+  };
+  const payloadStr = JSON.stringify(payloadObj);
+  const code = `SVRANK1.${encodeUtf8Base64(payloadStr)}.${signChallengePayload(payloadStr)}`;
+  const inputEl = document.getElementById('rival-challenge-input');
+  if (inputEl) inputEl.value = code;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(code).catch(() => {});
+  }
+  AudioEngine.click();
+  showChallengeStatus('📤 คัดลอกรหัสคะแนนของคุณแล้ว! ส่งให้เพื่อนวางเทียบอันดับได้เลย');
+}
+
+function importRivalChallengeCode() {
+  const inputEl = document.getElementById('rival-challenge-input');
+  const raw = (inputEl?.value || '').trim();
+  const parts = raw.split('.');
+  if (parts.length !== 3 || parts[0] !== 'SVRANK1') {
+    showChallengeStatus('❌ รูปแบบรหัสไม่ถูกต้อง (ต้องขึ้นต้นด้วย SVRANK1.)', true);
+    return;
+  }
+
+  let parsed = null;
+  try {
+    const payloadStr = decodeUtf8Base64(parts[1]);
+    if (signChallengePayload(payloadStr) !== parts[2]) {
+      showChallengeStatus('🚨 รหัสนี้ถูกแก้ไขหรือปลอมแปลง ไม่สามารถเพิ่มได้ครับ', true);
+      return;
+    }
+    parsed = JSON.parse(payloadStr);
+  } catch (_) {
+    showChallengeStatus('❌ อ่านรหัสคะแนนไม่ได้', true);
+    return;
+  }
+
+  const name = String(parsed?.n || '').trim().slice(0, 20);
+  const lifetimeStars = Math.max(0, Math.min(50000, Math.floor(Number(parsed?.ls) || 0)));
+  const stars = Math.max(0, Math.min(50000, Math.floor(Number(parsed?.st) || 0)));
+  if (!name) {
+    showChallengeStatus('❌ ไม่พบชื่อผู้เล่นในรหัสนี้', true);
+    return;
+  }
+
+  const rivalId = `rival_${mixerHash(name.toLowerCase(), 0x1337)}`;
+  const entry = {
+    id: rivalId,
+    name,
+    avatar: String(parsed.a || '🦊'),
+    lifetimeStars,
+    stars,
+    accuracy: Math.max(0, Math.min(100, Math.floor(Number(parsed.ac) || 100))),
+    bestCombo: Math.max(0, Math.floor(Number(parsed.bc) || 0)),
+    streakDays: Math.max(0, Math.floor(Number(parsed.sd) || 0)),
+    updatedAt: getTodayDateStr()
+  };
+
+  playersDb.rivals = (playersDb.rivals || []).filter(r => r.id !== rivalId);
+  playersDb.rivals.push(entry);
+  savePlayersDb();
+  if (inputEl) inputEl.value = '';
+  renderLeaderboard();
+  updateLeaderboardRankBadge();
+  AudioEngine.correct();
+  showChallengeStatus(`✅ เพิ่ม "${name}" (⭐ ${lifetimeStars}) เข้ากระดานอันดับเรียบร้อย!`);
+}
+
+function switchStatsModalTab(tab) {
+  statsModalTab = tab === 'leaderboard' ? 'leaderboard' : 'rewards';
+  const rView = document.getElementById('stats-view-rewards');
+  const lView = document.getElementById('stats-view-leaderboard');
+  const rBtn = document.getElementById('stats-tab-rewards-btn');
+  const lBtn = document.getElementById('stats-tab-leaderboard-btn');
+
+  if (statsModalTab === 'leaderboard') {
+    rView?.classList.add('hidden');
+    lView?.classList.remove('hidden');
+    lBtn?.classList.add('bg-white', 'text-purple-800', 'shadow-xs');
+    lBtn?.classList.remove('text-slate-600');
+    rBtn?.classList.remove('bg-white', 'text-amber-800', 'shadow-xs');
+    rBtn?.classList.add('text-slate-600');
+    renderLeaderboard();
+  } else {
+    lView?.classList.add('hidden');
+    rView?.classList.remove('hidden');
+    rBtn?.classList.add('bg-white', 'text-amber-800', 'shadow-xs');
+    rBtn?.classList.remove('text-slate-600');
+    lBtn?.classList.remove('bg-white', 'text-purple-800', 'shadow-xs');
+    lBtn?.classList.add('text-slate-600');
+  }
+}
+
+function openStatsModal(tab = statsModalTab) {
+  const pl = playersDb.activePlayerId ? playersDb.players[playersDb.activePlayerId] : null;
+  const hdr = document.getElementById('stats-modal-player-header');
+  if (hdr) hdr.textContent = pl ? `${pl.avatar} ${pl.name} • คลังรางวัล & อันดับ` : 'คลังรางวัล & อันดับคะแนน';
+
   const today = getTodayDateStr();
   const s = userProgress.stats;
   const totalStars = s.totalStars || 0;
@@ -2649,6 +3169,7 @@ function openStatsModal() {
   }
 
   document.getElementById('stats-modal')?.classList.remove('hidden');
+  switchStatsModalTab(tab || 'rewards');
   AudioEngine.click();
 }
 
@@ -2677,6 +3198,7 @@ function recordWordAttempt(item, isCorrect, meta = {}) {
   }
 
   if (isCorrect) {
+    userProgress.stats.totalCorrect = (userProgress.stats.totalCorrect || 0) + 1;
     userProgress.stats.currentCombo = (userProgress.stats.currentCombo || 0) + 1;
     if (userProgress.stats.currentCombo > (userProgress.stats.bestCombo || 0)) {
       userProgress.stats.bestCombo = userProgress.stats.currentCombo;
@@ -2727,15 +3249,32 @@ function recordWordAttempt(item, isCorrect, meta = {}) {
 
     saveUserProgress();
     updateProgressBadges();
-    return { awarded, reason: denyReason, combo: userProgress.stats.currentCombo };
+    return { awarded, deducted: false, reason: denyReason, combo: userProgress.stats.currentCombo };
   }
 
   userProgress.stats.currentCombo = 0;
+  userProgress.stats.totalWrong = (userProgress.stats.totalWrong || 0) + 1;
   userProgress.wrongCounts[key] = (userProgress.wrongCounts[key] || 0) + 1;
   delete userProgress.mastered[key];
+
+  let deducted = false;
+  if (!String(currentCategory.id).startsWith('custom_')) {
+    const modeNames = {
+      dictation_kb: 'พิมพ์คำบอก',
+      dictation_pen_parent: 'เขียนตามคำบอก',
+      quiz: 'ตัวเลือก',
+      connect: 'โยงเส้น',
+      picture: 'เติมภาพ'
+    };
+    deducted = deductStar(1, {
+      badge: '💔 -1',
+      text: `${modeNames[mode] || mode}: "${item.word}"`
+    });
+  }
+
   saveUserProgress();
   updateProgressBadges();
-  return { awarded: false, reason: 'wrong', combo: 0 };
+  return { awarded: false, deducted, reason: 'wrong', combo: 0 };
 }
 
 function updateProgressBadges() {
@@ -3033,7 +3572,7 @@ function loadDictationQuestion() {
     requestAnimationFrame(() => CanvasManager.resize());
   }
 
-  if (autoSpeak) {
+  if (autoSpeak && !isPlayerModalOpen()) {
     scheduleSpeak(() => speakCurrentDictation(), 220);
   }
 }
@@ -3230,10 +3769,13 @@ function gradePenAnswer(isCorrect) {
   penGradedThisQuestion = true;
   ocrRunToken++;
   clearTimeout(dictationAdvanceTimer);
-  recordWordAttempt(currentDictationWord, false, { mode: 'dictation_pen_parent' });
+  const wrongAttempt = recordWordAttempt(currentDictationWord, false, { mode: 'dictation_pen_parent' });
   AudioEngine.wrong();
   dictationScore.wrong++;
   document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
+  if (wrongAttempt.deducted) {
+    showStarToast(`💔 ตอบผิด -1 ดาว (-฿0.10) เหลือ ${userProgress.stats.totalStars} ดาว`);
+  }
   nextDictationWord();
 }
 
@@ -3282,8 +3824,11 @@ function submitDictation(e) {
     dictationScore.wrong++;
     document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
 
+    const penaltyText = attempt.deducted
+      ? `<div class="mt-1 text-xs font-bold text-rose-600">💔 ตอบผิด -1 ดาว (-฿0.10) • เหลือ ${userProgress.stats.totalStars} ดาว</div>`
+      : '';
     feedback.className = 'p-4 rounded-2xl text-center text-sm font-semibold bg-rose-50 text-rose-700 border border-rose-200';
-    feedback.innerHTML = `ยังไม่ถูกต้องครับ คำตอบที่ถูกต้องคือ: <span class="font-extrabold text-rose-900 underline text-base ml-1">${escapeHtml(currentDictationWord.word)}</span> (คำอ่าน: ${escapeHtml(currentDictationWord.pronunciation)})`;
+    feedback.innerHTML = `ยังไม่ถูกต้องครับ คำตอบที่ถูกต้องคือ: <span class="font-extrabold text-rose-900 underline text-base ml-1">${escapeHtml(currentDictationWord.word)}</span> (คำอ่าน: ${escapeHtml(currentDictationWord.pronunciation)})${penaltyText}`;
 
     input.disabled = true;
     document.getElementById('dictation-submit-btn').classList.add('hidden');
@@ -3512,7 +4057,7 @@ function selectQuizAnswer(chosenOpt, chosenBtn) {
   buttons.forEach(btn => (btn.disabled = true));
 
   const isCorrect = chosenOpt.id === currentQuizWord.id;
-  recordWordAttempt(currentQuizWord, isCorrect, {
+  const attempt = recordWordAttempt(currentQuizWord, isCorrect, {
     mode: 'quiz',
     elapsedMs: Date.now() - (quizLoadedAt || Date.now())
   });
@@ -3528,6 +4073,9 @@ function selectQuizAnswer(chosenOpt, chosenBtn) {
     icon.classList.add('bg-emerald-500', 'text-white', 'border-emerald-500');
   } else {
     AudioEngine.wrong();
+    if (attempt.deducted) {
+      showStarToast(`💔 ตอบผิด -1 ดาว (-฿0.10) เหลือ ${userProgress.stats.totalStars} ดาว`);
+    }
     chosenBtn.classList.remove('border-slate-200', 'hover:border-purple-500');
     chosenBtn.classList.add('border-rose-500', 'bg-rose-50', 'text-rose-800');
     const chosenIcon = chosenBtn.querySelector('.opt-icon');
@@ -3922,26 +4470,33 @@ function checkConnectAnswers() {
   connectSelected = null;
 
   let correctCount = 0;
+  let earnedStars = 0;
+  let lostStars = 0;
   const linkMap = new Map(connectLinks.map(l => [l.leftId, l.rightId]));
   const elapsedMs = Date.now() - (connectLoadedAt || Date.now());
   connectPairs.forEach(item => {
     const isOk = linkMap.get(item.id) === item.id;
     if (isOk) correctCount++;
-    recordWordAttempt(item, isOk, { mode: 'connect', elapsedMs });
+    const res = recordWordAttempt(item, isOk, { mode: 'connect', elapsedMs });
+    if (res.awarded) earnedStars++;
+    if (res.deducted) lostStars++;
   });
 
   connectTotalScore += correctCount;
   document.getElementById('connect-total-score').textContent = connectTotalScore;
 
+  const netText = (earnedStars > 0 || lostStars > 0)
+    ? ` (${earnedStars > 0 ? `+${earnedStars}⭐` : ''}${earnedStars > 0 && lostStars > 0 ? ' / ' : ''}${lostStars > 0 ? `-${lostStars}⭐` : ''})`
+    : '';
   const badge = document.getElementById('connect-score-badge');
   badge.classList.remove('hidden', 'bg-emerald-100', 'text-emerald-800', 'bg-amber-100', 'text-amber-800');
   if (correctCount === connectPairs.length) {
     badge.classList.add('bg-emerald-100', 'text-emerald-800');
-    badge.textContent = `🎉 ถูกต้องทั้งหมด ${correctCount} / ${connectPairs.length} คู่!`;
+    badge.textContent = `🎉 ถูกต้องทั้งหมด ${correctCount} / ${connectPairs.length} คู่!${netText}`;
     AudioEngine.celebrate();
   } else {
     badge.classList.add('bg-amber-100', 'text-amber-800');
-    badge.textContent = `ได้ ${correctCount} / ${connectPairs.length} คู่`;
+    badge.textContent = `ได้ ${correctCount} / ${connectPairs.length} คู่${netText}`;
     if (correctCount > 0) AudioEngine.correct();
     else AudioEngine.wrong();
   }
@@ -4309,27 +4864,34 @@ function checkPictureAnswers() {
 
   const bankByUid = new Map(pictureBank.map(b => [b.uid, b]));
   let roundCorrect = 0;
+  let earnedStars = 0;
+  let lostStars = 0;
   const elapsedMs = Date.now() - (pictureLoadedAt || Date.now());
   pictureItems.forEach((item, idx) => {
     const placedUid = pictureSlots[idx];
     const placedChip = placedUid ? bankByUid.get(placedUid) : null;
     const isOk = !!(placedChip && placedChip.id === item.id);
     if (isOk) roundCorrect++;
-    recordWordAttempt(item, isOk, { mode: 'picture', elapsedMs });
+    const res = recordWordAttempt(item, isOk, { mode: 'picture', elapsedMs });
+    if (res.awarded) earnedStars++;
+    if (res.deducted) lostStars++;
   });
 
   pictureScore += roundCorrect;
   document.getElementById('picture-score').textContent = pictureScore;
 
+  const netText = (earnedStars > 0 || lostStars > 0)
+    ? ` (${earnedStars > 0 ? `+${earnedStars}⭐` : ''}${earnedStars > 0 && lostStars > 0 ? ' / ' : ''}${lostStars > 0 ? `-${lostStars}⭐` : ''})`
+    : '';
   const resEl = document.getElementById('picture-round-result');
   resEl.classList.remove('hidden', 'bg-emerald-100', 'text-emerald-800', 'bg-amber-100', 'text-amber-800');
   if (roundCorrect === pictureItems.length) {
     resEl.classList.add('bg-emerald-100', 'text-emerald-800');
-    resEl.textContent = `🎉 ถูกต้องครบทั้ง ${roundCorrect} ภาพ!`;
+    resEl.textContent = `🎉 ถูกต้องครบทั้ง ${roundCorrect} ภาพ!${netText}`;
     AudioEngine.celebrate();
   } else {
     resEl.classList.add('bg-amber-100', 'text-amber-800');
-    resEl.textContent = `ถูก ${roundCorrect} / ${pictureItems.length} ภาพ`;
+    resEl.textContent = `ถูก ${roundCorrect} / ${pictureItems.length} ภาพ${netText}`;
     if (roundCorrect > 0) AudioEngine.correct();
     else AudioEngine.wrong();
   }
