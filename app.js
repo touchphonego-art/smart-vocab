@@ -32,9 +32,23 @@ let ocrRunToken = 0;
 let tesseractLoadPromise = null;
 const ocrWorkers = {};
 let ocrActiveProgressHandler = null;
+const DEFAULT_GEMINI_PROXY_URL = '';
+let geminiProxyUrl = '';
 let geminiApiKey = '';
 let geminiModel = 'gemini-2.5-flash';
 let geminiMode = 'fallback'; // 'fallback' | 'always' | 'off'
+
+function getActiveGeminiProxyUrl() {
+  return (geminiProxyUrl || DEFAULT_GEMINI_PROXY_URL || '').trim();
+}
+
+function hasAnyGeminiConfig() {
+  return Boolean(getActiveGeminiProxyUrl() || geminiApiKey);
+}
+
+function hasGeminiAccess() {
+  return Boolean(hasAnyGeminiConfig() && geminiMode !== 'off');
+}
 let speakTimer = null;
 let weakOnlyMode = false;
 
@@ -696,9 +710,9 @@ function updateAutoRevealPenUI() {
     } else if (penAnswerRevealed) {
       status.textContent = '✅ แสดงคำเฉลยแล้ว • ตรวจสอบและกดให้คะแนนด้านล่างได้';
     } else if (autoRevealPen) {
-      if (geminiApiKey && geminiMode === 'always' && autoOcrPen) {
+      if (hasGeminiAccess() && geminiMode === 'always' && autoOcrPen) {
         status.textContent = 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยและให้ Gemini AI ตรวจลายมือให้อัตโนมัติ';
-      } else if (geminiApiKey && geminiMode === 'fallback' && autoOcrPen) {
+      } else if (hasGeminiAccess() && geminiMode === 'fallback' && autoOcrPen) {
         status.textContent = 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ (OCR ตรวจก่อน + มี Gemini AI สำรอง)';
       } else {
         status.textContent = autoOcrPen
@@ -937,6 +951,29 @@ function parseGeminiJson(rawText) {
   }
 }
 
+async function sendGeminiRequest({ model, payload, signal, overrideProxyUrl = '', overrideKey = '' }) {
+  const proxyUrl = (overrideProxyUrl || getActiveGeminiProxyUrl()).trim();
+  const key = (overrideKey || geminiApiKey).trim();
+  if (proxyUrl) {
+    return fetch(proxyUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({ model, ...payload })
+    });
+  }
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  return fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': key
+    },
+    signal,
+    body: JSON.stringify(payload)
+  });
+}
+
 async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, ocrNote = '') {
   const ocrResultEl = document.getElementById('pen-ocr-result');
   const statusEl = document.getElementById('pen-auto-reveal-status');
@@ -948,7 +985,7 @@ async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, oc
     currentDictationWord !== targetItem
   );
 
-  if (!geminiApiKey || geminiMode === 'off' || isStale()) return;
+  if (!hasGeminiAccess() || isStale()) return;
 
   const targetWord = String(targetItem.word || '').trim();
   const base64Data = String(dataUrl || '').split(',')[1];
@@ -962,7 +999,6 @@ async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, oc
       : '✨ กำลังให้ Gemini AI ตรวจลายมือของคุณ...';
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
   const prompt = [
     `คุณคือคุณครู ป.1 ใจดี กำลังตรวจลายมือเขียนตามคำบอกของนักเรียน`,
     `คำเฉลยที่ถูกต้องคือ "${targetWord}" (${lang === 'th' ? 'ภาษาไทย' : 'ภาษาอังกฤษ'}, ความหมาย: "${targetItem.meaning || ''}")`,
@@ -975,14 +1011,10 @@ async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, oc
   const timeoutId = setTimeout(() => { try { controller?.abort(); } catch (_) {} }, 15000);
 
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': geminiApiKey
-      },
+    const res = await sendGeminiRequest({
+      model: geminiModel,
       signal: controller ? controller.signal : undefined,
-      body: JSON.stringify({
+      payload: {
         contents: [{
           parts: [
             { text: prompt },
@@ -993,14 +1025,14 @@ async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, oc
           temperature: 0.1,
           responseMimeType: 'application/json'
         }
-      })
+      }
     });
     clearTimeout(timeoutId);
     if (isStale()) return;
 
     if (!res.ok) {
       let errHint = `HTTP ${res.status}`;
-      if (res.status === 400 || res.status === 401 || res.status === 403) errHint = 'API Key ไม่ถูกต้องหรือไม่มีสิทธิ์ใช้งาน';
+      if (res.status === 400 || res.status === 401 || res.status === 403) errHint = 'Proxy/API Key ไม่ถูกต้องหรือ Origin ถูกปฏิเสธ';
       else if (res.status === 429) errHint = 'โควตา API ชั่วคราวเต็ม (429)';
       updateAutoRevealPenUI();
       if (ocrResultEl) {
@@ -1069,7 +1101,7 @@ async function runPenOcrCheck(targetItem, lang) {
   }
 
   const myToken = ++ocrRunToken;
-  const hasBackup = Boolean(geminiApiKey && geminiMode !== 'off');
+  const hasBackup = hasGeminiAccess();
   if (hasBackup && geminiMode === 'always') {
     await callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken);
     return;
@@ -1670,7 +1702,9 @@ function updateSettingsSummary() {
   if (repeatSpeak) extras.push('อ่านซ้ำ 2 รอบ');
   if (speakMeaning) extras.push('อ่านคำแปลไทย');
   const extraText = extras.length > 0 ? ` • ${extras.join(' + ')}` : '';
-  const aiSuffix = geminiApiKey && geminiMode !== 'off' ? ' • 🤖 Gemini สำรอง' : '';
+  const aiSuffix = hasGeminiAccess()
+    ? (getActiveGeminiProxyUrl() ? ' • 🌐 Proxy AI สำรอง' : ' • 🤖 Gemini สำรอง')
+    : '';
   el.textContent = `${fontLabels[currentFont] || 'Sarabun'} • ${voiceLabel} • ${speechRate}x${extraText}${aiSuffix}`;
 }
 
@@ -1685,35 +1719,48 @@ function showGeminiStatusMsg(text, tone = 'slate') {
   el.textContent = text;
 }
 
+function isValidProxyUrl(str) {
+  if (!str) return false;
+  try {
+    const u = new URL(str);
+    return u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+  } catch (_) {
+    return false;
+  }
+}
+
 function updateGeminiUI() {
   const badge = document.getElementById('gemini-backup-badge');
   const clearBtn = document.getElementById('gemini-clear-btn');
+  const proxyInput = document.getElementById('gemini-proxy-url-input');
   const keyInput = document.getElementById('gemini-api-key-input');
   const modelSel = document.getElementById('gemini-model-select');
   const modeSel = document.getElementById('gemini-mode-select');
 
+  const activeProxy = getActiveGeminiProxyUrl();
   if (modelSel) modelSel.value = geminiModel;
   if (modeSel) modeSel.value = geminiMode;
+  if (proxyInput) proxyInput.value = activeProxy;
   if (keyInput) keyInput.value = geminiApiKey ? '••••••••••••••••••••' : '';
 
   if (badge) {
     badge.classList.remove('bg-emerald-100', 'text-emerald-800', 'bg-slate-100', 'text-slate-600', 'bg-amber-100', 'text-amber-800');
-    if (!geminiApiKey) {
+    if (!hasAnyGeminiConfig()) {
       badge.classList.add('bg-slate-100', 'text-slate-600');
       badge.textContent = 'ยังไม่ตั้งค่า';
     } else if (geminiMode === 'off') {
       badge.classList.add('bg-amber-100', 'text-amber-800');
       badge.textContent = 'พักใช้งานชั่วคราว';
-    } else if (geminiMode === 'always') {
-      badge.classList.add('bg-emerald-100', 'text-emerald-800');
-      badge.textContent = 'พร้อมใช้ (AI ก่อนทุกข้อ)';
     } else {
+      const via = activeProxy ? 'ผ่าน Proxy ' : '';
       badge.classList.add('bg-emerald-100', 'text-emerald-800');
-      badge.textContent = 'พร้อมใช้ (สำรองอัตโนมัติ)';
+      badge.textContent = geminiMode === 'always'
+        ? `พร้อมใช้${via ? ' ' + via : ''}(AI ก่อนทุกข้อ)`
+        : `พร้อมใช้${via ? ' ' + via : ''}(สำรองอัตโนมัติ)`;
     }
   }
   if (clearBtn) {
-    clearBtn.classList.toggle('hidden', !geminiApiKey);
+    clearBtn.classList.toggle('hidden', !(geminiProxyUrl || geminiApiKey));
   }
   updateAutoRevealPenUI();
   updateSettingsSummary();
@@ -1733,80 +1780,113 @@ function saveGeminiPreferences() {
 }
 
 function saveGeminiApiKey() {
-  const input = document.getElementById('gemini-api-key-input');
-  const raw = (input?.value || '').trim();
-  if (!raw || raw.startsWith('••')) {
-    if (!geminiApiKey) {
-      showGeminiStatusMsg('กรุณาวาง Gemini API Key ก่อนกดบันทึกครับ', 'amber');
-    } else {
-      saveGeminiPreferences();
-      showGeminiStatusMsg('อัปเดตการตั้งค่า Gemini เรียบร้อยแล้ว', 'emerald');
-    }
+  const proxyInput = document.getElementById('gemini-proxy-url-input');
+  const keyInput = document.getElementById('gemini-api-key-input');
+  const rawProxy = (proxyInput?.value || '').trim();
+  const rawKey = (keyInput?.value || '').trim();
+
+  if (rawProxy && !isValidProxyUrl(rawProxy)) {
+    showGeminiStatusMsg('Proxy URL ต้องขึ้นต้นด้วย https:// (เช่น https://smartvocab-ai.xxx.workers.dev)', 'rose');
     return;
   }
-  geminiApiKey = raw;
+
+  let updated = false;
+  if (rawProxy !== geminiProxyUrl && !(rawProxy === DEFAULT_GEMINI_PROXY_URL && !geminiProxyUrl)) {
+    geminiProxyUrl = rawProxy;
+    try {
+      if (geminiProxyUrl) localStorage.setItem('smartvocab_gemini_proxy_url', geminiProxyUrl);
+      else localStorage.removeItem('smartvocab_gemini_proxy_url');
+    } catch (_) {}
+    updated = true;
+  }
+
+  if (rawKey && !rawKey.startsWith('••')) {
+    geminiApiKey = rawKey;
+    try { localStorage.setItem('smartvocab_gemini_api_key', geminiApiKey); } catch (_) {}
+    updated = true;
+  }
+
+  if (!updated && !hasAnyGeminiConfig()) {
+    showGeminiStatusMsg('กรุณาวาง Cloudflare Proxy URL หรือ Gemini API Key ก่อนบันทึกครับ', 'amber');
+    return;
+  }
+
   saveGeminiPreferences();
-  try {
-    localStorage.setItem('smartvocab_gemini_api_key', geminiApiKey);
-  } catch (_) {}
   updateGeminiUI();
-  showGeminiStatusMsg('✅ บันทึก API Key ลงในเครื่องนี้เรียบร้อยแล้ว', 'emerald');
+  showGeminiStatusMsg(
+    getActiveGeminiProxyUrl()
+      ? '✅ บันทึก Cloudflare Proxy URL และตั้งค่าเรียบร้อยแล้ว'
+      : '✅ บันทึก Gemini API Key ลงในเครื่องนี้เรียบร้อยแล้ว',
+    'emerald'
+  );
 }
 
 function clearGeminiApiKey() {
+  geminiProxyUrl = '';
   geminiApiKey = '';
-  try { localStorage.removeItem('smartvocab_gemini_api_key'); } catch (_) {}
+  try {
+    localStorage.removeItem('smartvocab_gemini_proxy_url');
+    localStorage.removeItem('smartvocab_gemini_api_key');
+  } catch (_) {}
   updateGeminiUI();
-  showGeminiStatusMsg('ลบ API Key ออกจากเครื่องเรียบร้อยแล้ว', 'slate');
+  showGeminiStatusMsg('ล้างค่า Proxy URL และ API Key เรียบร้อยแล้ว', 'slate');
   AudioEngine.click();
 }
 
 async function testGeminiApiKey() {
-  const input = document.getElementById('gemini-api-key-input');
-  const raw = (input?.value || '').trim();
-  const keyToTest = (raw && !raw.startsWith('••')) ? raw : geminiApiKey;
-  if (!keyToTest) {
-    showGeminiStatusMsg('กรุณาวาง Gemini API Key ก่อนทดสอบครับ', 'amber');
+  const proxyInput = document.getElementById('gemini-proxy-url-input');
+  const keyInput = document.getElementById('gemini-api-key-input');
+  const rawProxy = (proxyInput?.value || '').trim();
+  const rawKey = (keyInput?.value || '').trim();
+
+  if (rawProxy && !isValidProxyUrl(rawProxy)) {
+    showGeminiStatusMsg('Proxy URL ต้องขึ้นต้นด้วย https:// ครับ', 'rose');
+    return;
+  }
+
+  const proxyToTest = rawProxy || getActiveGeminiProxyUrl();
+  const keyToTest = (rawKey && !rawKey.startsWith('••')) ? rawKey : geminiApiKey;
+  if (!proxyToTest && !keyToTest) {
+    showGeminiStatusMsg('กรุณาวาง Cloudflare Proxy URL หรือ Gemini API Key ก่อนทดสอบครับ', 'amber');
     return;
   }
 
   const modelSel = document.getElementById('gemini-model-select');
   const testModel = modelSel?.value || geminiModel || 'gemini-2.5-flash';
-  showGeminiStatusMsg(`⏳ กำลังทดสอบเชื่อมต่อ ${testModel}...`, 'slate');
+  showGeminiStatusMsg(`⏳ กำลังทดสอบเชื่อมต่อ ${proxyToTest ? 'Proxy → ' : ''}${testModel}...`, 'slate');
 
   try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(testModel)}:generateContent`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': keyToTest
-      },
-      body: JSON.stringify({
+    const res = await sendGeminiRequest({
+      model: testModel,
+      overrideProxyUrl: proxyToTest,
+      overrideKey: keyToTest,
+      payload: {
         contents: [{ parts: [{ text: 'Reply with OK' }] }],
         generationConfig: { temperature: 0, maxOutputTokens: 16 }
-      })
+      }
     });
     if (res.ok) {
-      if (raw && !raw.startsWith('••')) {
-        geminiApiKey = raw;
-        geminiModel = testModel;
-        try {
-          localStorage.setItem('smartvocab_gemini_api_key', geminiApiKey);
-          localStorage.setItem('smartvocab_gemini_model', geminiModel);
-        } catch (_) {}
-        updateGeminiUI();
+      if (rawProxy && rawProxy !== DEFAULT_GEMINI_PROXY_URL) {
+        geminiProxyUrl = rawProxy;
+        try { localStorage.setItem('smartvocab_gemini_proxy_url', geminiProxyUrl); } catch (_) {}
       }
-      showGeminiStatusMsg(`✅ เชื่อมต่อ ${testModel} สำเร็จ! พร้อมใช้ตรวจลายมือสำรองแล้ว`, 'emerald');
+      if (rawKey && !rawKey.startsWith('••')) {
+        geminiApiKey = rawKey;
+        try { localStorage.setItem('smartvocab_gemini_api_key', geminiApiKey); } catch (_) {}
+      }
+      geminiModel = testModel;
+      try { localStorage.setItem('smartvocab_gemini_model', geminiModel); } catch (_) {}
+      updateGeminiUI();
+      showGeminiStatusMsg(`✅ เชื่อมต่อ${proxyToTest ? 'ผ่าน Proxy ' : ' '}${testModel} สำเร็จ! พร้อมใช้ตรวจลายมือสำรองแล้ว`, 'emerald');
     } else if (res.status === 400 || res.status === 401 || res.status === 403) {
-      showGeminiStatusMsg('❌ API Key ไม่ถูกต้องหรือถูกจำกัดสิทธิ์', 'rose');
+      showGeminiStatusMsg('❌ API Key ไม่ถูกต้อง หรือ Origin ถูกจำกัดสิทธิ์ที่ Proxy/Google', 'rose');
     } else if (res.status === 429) {
       showGeminiStatusMsg('⏳ โควตาเต็มชั่วคราว (HTTP 429) กรุณารอสักครู่', 'amber');
     } else {
       showGeminiStatusMsg(`⚠️ เซิร์ฟเวอร์ตอบกลับ HTTP ${res.status}`, 'amber');
     }
   } catch (_) {
-    showGeminiStatusMsg('⚠️ เชื่อมต่อ Google Gemini API ไม่ได้ (ตรวจสอบอินเทอร์เน็ต)', 'amber');
+    showGeminiStatusMsg('⚠️ เชื่อมต่อปลายทางไม่ได้ (ตรวจสอบ Proxy URL หรืออินเทอร์เน็ต)', 'amber');
   }
 }
 
@@ -1909,6 +1989,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (savedAutoReveal !== null) autoRevealPen = savedAutoReveal === '1';
     const savedAutoOcr = localStorage.getItem('smartvocab_auto_ocr_pen');
     if (savedAutoOcr !== null) autoOcrPen = savedAutoOcr === '1';
+    geminiProxyUrl = localStorage.getItem('smartvocab_gemini_proxy_url') || '';
     geminiApiKey = localStorage.getItem('smartvocab_gemini_api_key') || '';
     geminiModel = localStorage.getItem('smartvocab_gemini_model') || 'gemini-2.5-flash';
     geminiMode = localStorage.getItem('smartvocab_gemini_mode') || 'fallback';
