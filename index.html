@@ -831,9 +831,13 @@
   </main>
 
   <!-- Footer -->
-  <footer class="mt-auto py-5 safe-px safe-pb text-center text-xs text-slate-400 border-t border-slate-200/60 bg-white/40 flex flex-col sm:flex-row items-center justify-center gap-2">
+  <footer class="mt-auto py-5 safe-px safe-pb text-center text-xs text-slate-400 border-t border-slate-200/60 bg-white/40 flex flex-col sm:flex-row items-center justify-center gap-2 sm:gap-3">
     <p>SmartVocab 🎓 ระบบฝึกฝนคำศัพท์ภาษาไทยและภาษาอังกฤษ พร้อมระบบเขียนตามคำบอกและอ่านออกเสียง</p>
-    <button type="button" onclick="resetSavedProgress()" class="text-slate-400 hover:text-rose-600 underline text-xs transition">รีเซ็ตสถิติที่บันทึกไว้</button>
+    <div class="flex items-center justify-center gap-3">
+      <button type="button" onclick="resetSavedProgress()" class="text-slate-400 hover:text-rose-600 underline text-xs transition">รีเซ็ตสถิติที่บันทึกไว้</button>
+      <span class="text-slate-300">•</span>
+      <button type="button" id="footer-admin-btn" onclick="openAdminModal()" class="text-slate-400 hover:text-indigo-600 underline text-xs transition">🛠️ สำหรับผู้พัฒนา</button>
+    </div>
   </footer>
 
   <!-- Print Worksheet Modal -->
@@ -961,6 +965,24 @@
         <div class="flex flex-col gap-2">
           <div class="text-xs font-bold text-slate-600 uppercase tracking-wider">🎖️ เหรียญตราภารกิจพิเศษ</div>
           <div id="special-badges-grid" class="grid grid-cols-2 gap-2 text-xs"></div>
+        </div>
+
+        <!-- Developer Gift Code Redemption -->
+        <div class="p-3 rounded-2xl bg-gradient-to-r from-indigo-50 via-purple-50 to-pink-50 border border-indigo-200 flex flex-col gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <span class="text-xs font-extrabold text-indigo-900">🎁 กรอกโค้ดรับดาวจากผู้พัฒนา (Gift Code)</span>
+            <span class="text-[11px] font-semibold text-indigo-600">ใช้ได้ 1 ครั้ง/รหัส</span>
+          </div>
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input type="text" id="gift-code-input" maxlength="24" autocomplete="off" spellcheck="false"
+                   placeholder="พิมพ์โค้ดรางวัล เช่น SV-ABC123"
+                   class="flex-1 px-3 py-2 text-xs sm:text-sm font-bold uppercase rounded-xl border border-indigo-200 bg-white focus:border-indigo-500 focus:outline-none text-slate-800" />
+            <button type="button" id="gift-code-submit-btn" onclick="redeemDeveloperGiftCode()"
+                    class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-bold transition shadow-xs shrink-0">
+              🎁 รับดาวเลย
+            </button>
+          </div>
+          <div id="gift-code-status" class="hidden text-xs font-semibold"></div>
         </div>
 
         <!-- Parent Redeem & Anti-Cheat Integrity Box -->
@@ -1208,6 +1230,141 @@
           <button type="button" onclick="saveCustomCategory()" class="py-2 px-4 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-bold text-sm rounded-xl shadow-md shadow-indigo-500/20 transition">
             💾 บันทึกชุดคำศัพท์
           </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Developer Admin Panel Modal (Requires ADMIN_SECRET on Cloudflare Worker) -->
+  <div id="admin-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-xl border border-slate-200 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-base sm:text-lg font-extrabold text-slate-800 flex items-center gap-1.5">
+            🛠️ ศูนย์ผู้พัฒนาระบบ (Admin)
+          </h3>
+          <p class="text-[11px] text-slate-500">เพิ่มดาวให้ผู้เล่นรายคน &amp; สร้างโค้ดรางวัล (Gift Code)</p>
+        </div>
+        <button type="button" onclick="closeAdminModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition" aria-label="ปิด">
+          <svg class="w-4 h-4"><use href="#i-x"/></svg>
+        </button>
+      </div>
+
+      <!-- Admin Auth Form -->
+      <form id="admin-auth-box" onsubmit="loginAdminPanel(event)" class="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col gap-3">
+        <div class="text-xs font-bold text-slate-700">
+          🔑 กรุณากรอกรหัสลับผู้พัฒนา (<code class="text-indigo-700">ADMIN_SECRET</code> ที่ตั้งใน Cloudflare Worker)
+        </div>
+        <input type="password" id="admin-secret-input" autocomplete="off" spellcheck="false"
+               placeholder="ใส่ ADMIN_SECRET..."
+               class="w-full px-3.5 py-2.5 text-sm font-semibold rounded-xl border border-slate-300 bg-white focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
+        <div id="admin-auth-error" class="hidden text-xs font-semibold text-rose-600"></div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] text-slate-400">รหัสนี้เก็บเฉพาะในหน่วยความจำแท็บนี้ ไม่บันทึกลงเครื่อง</span>
+          <button type="submit" id="admin-login-btn" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition shadow-sm shrink-0">
+            🔓 เข้าสู่ระบบผู้พัฒนา
+          </button>
+        </div>
+      </form>
+
+      <!-- Authenticated Admin Workspace -->
+      <div id="admin-workspace" class="hidden flex-col gap-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+          <span class="text-xs font-bold text-emerald-800">🟢 ยืนยันสิทธิ์ผู้พัฒนาแล้ว</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="refreshAdminOverview()" class="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold transition">
+              🔄 รีเฟรช
+            </button>
+            <button type="button" onclick="logoutAdminPanel()" class="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold transition">
+              🔒 ออกจากระบบ
+            </button>
+          </div>
+        </div>
+
+        <!-- Tabs -->
+        <div class="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
+          <button type="button" id="admin-tab-grant-btn" onclick="switchAdminTab('grant')" class="py-2 px-3 rounded-xl text-xs font-bold bg-white text-indigo-700 shadow-xs transition">
+            ⭐ เพิ่มดาวรายคน
+          </button>
+          <button type="button" id="admin-tab-gifts-btn" onclick="switchAdminTab('gifts')" class="py-2 px-3 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 transition">
+            🎁 Gift Code
+          </button>
+        </div>
+
+        <!-- Tab 1: Direct Grant Stars -->
+        <div id="admin-tab-grant" class="flex flex-col gap-3">
+          <div class="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 flex flex-col gap-2.5">
+            <label for="admin-player-select" class="text-xs font-bold text-slate-700">เลือกผู้เล่นจากตารางออนไลน์</label>
+            <select id="admin-player-select" class="w-full px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-amber-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400">
+              <option value="">กำลังโหลดรายชื่อผู้เล่น...</option>
+            </select>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div class="flex flex-col gap-1">
+                <label for="admin-grant-amount" class="text-xs font-bold text-slate-700">จำนวนดาวที่เพิ่ม (1–5,000)</label>
+                <input type="number" id="admin-grant-amount" min="1" max="5000" value="20"
+                       class="w-full px-3 py-2 text-sm font-bold rounded-xl border border-amber-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400" />
+              </div>
+              <div class="flex flex-col gap-1">
+                <label for="admin-grant-note" class="text-xs font-bold text-slate-700">หมายเหตุ</label>
+                <input type="text" id="admin-grant-note" maxlength="60" placeholder="เช่น รางวัลพิเศษจากผู้พัฒนา"
+                       class="w-full px-3 py-2 text-xs sm:text-sm font-medium rounded-xl border border-amber-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400" />
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" onclick="setAdminGrantAmount(10)" class="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold transition">+10 ⭐</button>
+              <button type="button" onclick="setAdminGrantAmount(20)" class="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold transition">+20 ⭐</button>
+              <button type="button" onclick="setAdminGrantAmount(50)" class="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold transition">+50 ⭐</button>
+              <button type="button" onclick="setAdminGrantAmount(100)" class="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold transition">+100 ⭐</button>
+              <button type="button" id="admin-grant-submit-btn" onclick="submitAdminGrantStars()" class="ml-auto px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-xs font-bold transition shadow-xs">
+                ✨ ส่งดาวให้ผู้เล่นนี้
+              </button>
+            </div>
+            <div id="admin-grant-status" class="hidden text-xs font-semibold"></div>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <div class="text-xs font-bold text-slate-600">⏳ รายการดาวโบนัสค้างรับในระบบ (จะเข้ากระเป๋าเมื่อผู้เล่นเปิดเว็บ/ซิงค์)</div>
+            <div id="admin-grants-list" class="max-h-[11rem] overflow-y-auto flex flex-col gap-1.5 text-xs"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Gift Codes -->
+        <div id="admin-tab-gifts" class="hidden flex-col gap-3">
+          <div class="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-col gap-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div class="flex flex-col gap-1">
+                <label for="admin-gift-code" class="text-xs font-bold text-slate-700">โค้ด (เว้นว่าง=สุ่ม)</label>
+                <input type="text" id="admin-gift-code" maxlength="24" placeholder="เช่น HAPPY50"
+                       class="w-full px-3 py-2 text-xs sm:text-sm font-bold uppercase rounded-xl border border-indigo-200 bg-white text-slate-800" />
+              </div>
+              <div class="flex flex-col gap-1">
+                <label for="admin-gift-stars" class="text-xs font-bold text-slate-700">จำนวนดาว</label>
+                <input type="number" id="admin-gift-stars" min="1" max="5000" value="20"
+                       class="w-full px-3 py-2 text-sm font-bold rounded-xl border border-indigo-200 bg-white text-slate-800" />
+              </div>
+              <div class="flex flex-col gap-1">
+                <label for="admin-gift-max-uses" class="text-xs font-bold text-slate-700">ใช้ได้สูงสุด (คน)</label>
+                <input type="number" id="admin-gift-max-uses" min="1" max="1000" value="1"
+                       class="w-full px-3 py-2 text-sm font-bold rounded-xl border border-indigo-200 bg-white text-slate-800" />
+              </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input type="text" id="admin-gift-note" maxlength="60" placeholder="ข้อความแนบ (เช่น ของขวัญพิเศษจากผู้พัฒนา)"
+                     class="flex-1 px-3 py-2 text-xs sm:text-sm font-medium rounded-xl border border-indigo-200 bg-white text-slate-800" />
+              <button type="button" id="admin-gift-create-btn" onclick="submitAdminCreateGift()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-bold transition shadow-xs shrink-0">
+                🎁 สร้าง Gift Code
+              </button>
+            </div>
+            <div id="admin-gift-status" class="hidden text-xs font-semibold"></div>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <div class="text-xs font-bold text-slate-600">🎟️ Gift Code ทั้งหมดที่สร้างไว้</div>
+            <div id="admin-gifts-list" class="max-h-[13rem] overflow-y-auto flex flex-col gap-1.5 text-xs"></div>
+          </div>
         </div>
       </div>
     </div>

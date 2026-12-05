@@ -1,4 +1,4 @@
-const CACHE_NAME = 'smartvocab-v19';
+const CACHE_NAME = 'smartvocab-v20';
 const FONT_CACHE_NAME = 'smartvocab-fonts-v1';
 const AUDIO_CACHE_NAME = 'smartvocab-audio-v1';
 const OCR_CACHE_NAME = 'smartvocab-ocr-v1';

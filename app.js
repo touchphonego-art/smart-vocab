@@ -80,6 +80,10 @@ let leaderboardScope = 'global'; // 'global' | 'local'
 let cloudLeaderboardCache = [];
 let cloudLeaderboardStatus = 'idle'; // 'idle' | 'loading' | 'online' | 'offline' | 'unconfigured'
 let leaderboardSyncTimer = null;
+let sessionAdminSecret = '';
+let adminOverviewData = { players: [], grants: [], gifts: [] };
+let pendingServerAckIds = [];
+let lastCloudCheckAt = 0;
 let tamperDetected = false;
 let parentUnlockedUntil = 0;
 let parentLockAction = null;
@@ -112,6 +116,7 @@ let userProgress = {
   rewardLog: [],
   parentPinHash: '',
   dailyStarCap: DEFAULT_DAILY_STAR_CAP,
+  claimedGrantIds: [],
   integritySig: ''
 };
 
@@ -2118,6 +2123,9 @@ window.addEventListener('DOMContentLoaded', () => {
     fetchCloudLeaderboard();
   } else {
     syncActivePlayerToCloud(true);
+    if (new URLSearchParams(location.search).get('admin') === '1') {
+      setTimeout(() => openAdminModal(), 120);
+    }
   }
 
   document.addEventListener('click', (e) => {
@@ -2225,6 +2233,9 @@ function computeProgressSignature(progressObj) {
   if (dailyCap !== DEFAULT_DAILY_STAR_CAP) {
     sigObj.dc = dailyCap;
   }
+  if (Array.isArray(progressObj.claimedGrantIds) && progressObj.claimedGrantIds.length > 0) {
+    sigObj.cg = progressObj.claimedGrantIds;
+  }
   const payload = JSON.stringify(sigObj);
   return `sv1_${mixerHash(payload, 0x811c9dc5)}_${mixerHash('smartvocab-guard:' + payload, 0x9e3779b1)}`;
 }
@@ -2266,6 +2277,7 @@ function getDefaultProgress() {
     rewardLog: [],
     parentPinHash: '',
     dailyStarCap: DEFAULT_DAILY_STAR_CAP,
+    claimedGrantIds: [],
     integritySig: ''
   };
 }
@@ -2297,6 +2309,9 @@ function hydrateVerifiedProgress(parsed) {
   base.dailyStarCap = parsed.dailyStarCap !== undefined && parsed.dailyStarCap !== null && parsed.dailyStarCap !== ''
     ? clampDailyStarCap(parsed.dailyStarCap)
     : DEFAULT_DAILY_STAR_CAP;
+  base.claimedGrantIds = Array.isArray(parsed.claimedGrantIds)
+    ? parsed.claimedGrantIds.slice(-100).map(s => String(s || '')).filter(Boolean)
+    : [];
   base.integritySig = String(parsed.integritySig || '');
   return base;
 }
@@ -3062,8 +3077,12 @@ function buildLeaderboardEntries() {
   return entries;
 }
 
+function getWorkerBaseUrl() {
+  return (getActiveGeminiProxyUrl() || DEFAULT_GEMINI_PROXY_URL || '').replace(/\/+$/, '');
+}
+
 function getCloudLeaderboardUrl() {
-  const base = (getActiveGeminiProxyUrl() || DEFAULT_GEMINI_PROXY_URL || '').replace(/\/+$/, '');
+  const base = getWorkerBaseUrl();
   return base ? `${base}/leaderboard` : '';
 }
 
@@ -3103,6 +3122,7 @@ function updateLeaderboardSyncUI() {
 }
 
 async function fetchCloudLeaderboard() {
+  lastCloudCheckAt = Date.now();
   const url = getCloudLeaderboardUrl();
   if (!url) {
     cloudLeaderboardStatus = 'unconfigured';
@@ -3136,7 +3156,46 @@ function scheduleCloudLeaderboardSync() {
   }, 1200);
 }
 
-async function syncActivePlayerToCloud(forceRefresh = false) {
+function claimServerGrants(grantsList) {
+  if (!Array.isArray(grantsList) || grantsList.length === 0) return [];
+  const existingIds = new Set(Array.isArray(userProgress.claimedGrantIds) ? userProgress.claimedGrantIds : []);
+  const newlyApplied = [];
+  let totalAdded = 0;
+
+  grantsList.forEach((g) => {
+    if (!g || !g.id) return;
+    const amt = Math.max(1, Math.min(5000, Math.floor(Number(g.amount) || 0)));
+    if (amt <= 0) return;
+    if (!pendingServerAckIds.includes(g.id)) {
+      pendingServerAckIds.push(g.id);
+    }
+    if (existingIds.has(g.id)) return;
+    existingIds.add(g.id);
+
+    const prevLifetime = userProgress.stats.lifetimeStars || 0;
+    userProgress.stats.totalStars = (userProgress.stats.totalStars || 0) + amt;
+    userProgress.stats.lifetimeStars = prevLifetime + amt;
+    totalAdded += amt;
+    appendRewardLog(`⭐ +${amt}`, g.note || 'โบนัสพิเศษจากผู้พัฒนา');
+    newlyApplied.push({ ...g, amount: amt, prevLifetime });
+  });
+
+  if (newlyApplied.length > 0) {
+    userProgress.claimedGrantIds = Array.from(existingIds).slice(-100);
+    saveUserProgress();
+    updateStarBadgeUI();
+    AudioEngine.celebrate();
+    const lastNote = newlyApplied[newlyApplied.length - 1].note || 'โบนัสจากผู้พัฒนา';
+    showStarToast(`🎉 ได้รับดาวพิเศษ +${totalAdded} ดาว! (${lastNote})`);
+    if (!document.getElementById('stats-modal')?.classList.contains('hidden')) {
+      openStatsModal(statsModalTab);
+    }
+  }
+  return newlyApplied;
+}
+
+async function syncActivePlayerToCloud(forceRefresh = false, allowBonusFollowup = true) {
+  lastCloudCheckAt = Date.now();
   const url = getCloudLeaderboardUrl();
   const pl = playersDb.activePlayerId ? playersDb.players[playersDb.activePlayerId] : null;
   if (!url || !pl) {
@@ -3164,7 +3223,8 @@ async function syncActivePlayerToCloud(forceRefresh = false) {
     streakDays: s.streakDays || 0,
     trophies: TROPHY_MILESTONES.filter(m => lifetime >= m.stars).length,
     rankIcon: rank.icon,
-    rankTitle: rank.title
+    rankTitle: rank.title,
+    ackGrantIds: pendingServerAckIds.slice(0, 50)
   };
 
   try {
@@ -3179,6 +3239,23 @@ async function syncActivePlayerToCloud(forceRefresh = false) {
     } else if (res.ok && Array.isArray(data?.players)) {
       cloudLeaderboardCache = data.players;
       cloudLeaderboardStatus = 'online';
+
+      if (Array.isArray(data.ackedIds) && data.ackedIds.length > 0) {
+        const ackSet = new Set(data.ackedIds);
+        pendingServerAckIds = pendingServerAckIds.filter(id => !ackSet.has(id));
+      }
+
+      if (Array.isArray(data.pendingGrants) && data.pendingGrants.length > 0) {
+        claimServerGrants(data.pendingGrants);
+        if (allowBonusFollowup && pendingServerAckIds.length > 0) {
+          await syncActivePlayerToCloud(false, false);
+          return;
+        }
+      } else if (allowBonusFollowup && pendingServerAckIds.length > 0) {
+        // Pending ack queued locally during sync; confirm once cleanly
+        await syncActivePlayerToCloud(false, false);
+        return;
+      }
     } else if (forceRefresh) {
       await fetchCloudLeaderboard();
       return;
@@ -3190,6 +3267,427 @@ async function syncActivePlayerToCloud(forceRefresh = false) {
   updateLeaderboardSyncUI();
   updateLeaderboardRankBadge();
   if (statsModalTab === 'leaderboard') renderLeaderboard();
+}
+
+function setStatusBannerEl(elId, msg, tone = 'slate') {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = msg;
+  el.classList.remove('hidden', 'text-emerald-700', 'text-rose-600', 'text-slate-600', 'text-indigo-700');
+  if (tone === 'emerald') el.classList.add('text-emerald-700');
+  else if (tone === 'rose') el.classList.add('text-rose-600');
+  else if (tone === 'indigo') el.classList.add('text-indigo-700');
+  else el.classList.add('text-slate-600');
+}
+
+async function redeemDeveloperGiftCode() {
+  const inputEl = document.getElementById('gift-code-input');
+  const btn = document.getElementById('gift-code-submit-btn');
+  const code = (inputEl?.value || '').trim().toUpperCase();
+  const base = getWorkerBaseUrl();
+  const pl = playersDb.activePlayerId ? playersDb.players[playersDb.activePlayerId] : null;
+
+  if (!code || !/^[A-Z0-9_-]{4,24}$/.test(code)) {
+    AudioEngine.wrong();
+    setStatusBannerEl('gift-code-status', '❌ กรุณากรอกโค้ด A-Z, 0-9, -, _ ยาว 4–24 ตัวอักษร', 'rose');
+    return;
+  }
+  if (!base || !pl) {
+    AudioEngine.wrong();
+    setStatusBannerEl('gift-code-status', '❌ กรุณากรอกชื่อผู้เล่นก่อนรับโค้ดครับ', 'rose');
+    return;
+  }
+  if (!pl.playerToken) {
+    pl.playerToken = generatePlayerToken();
+    savePlayersDb();
+  }
+
+  if (btn) btn.disabled = true;
+  setStatusBannerEl('gift-code-status', '⏳ กำลังตรวจสอบโค้ดรางวัล...', 'indigo');
+
+  try {
+    const res = await fetch(`${base}/redeem-gift`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code,
+        playerId: pl.id,
+        token: pl.playerToken,
+        name: pl.name,
+        avatar: pl.avatar
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok || !data?.grant) {
+      AudioEngine.wrong();
+      setStatusBannerEl('gift-code-status', `❌ ${data?.error || `รับโค้ดไม่สำเร็จ (HTTP ${res.status})`}`, 'rose');
+      return;
+    }
+
+    if (inputEl) inputEl.value = '';
+    claimServerGrants([data.grant]);
+    setStatusBannerEl('gift-code-status', `✅ รับโค้ด "${data.code}" สำเร็จ! ได้รับ +${data.amount} ดาว`, 'emerald');
+    await syncActivePlayerToCloud(true, false);
+  } catch (_) {
+    AudioEngine.wrong();
+    setStatusBannerEl('gift-code-status', '❌ เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง', 'rose');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function adminFetchJson(path, options = {}) {
+  const base = getWorkerBaseUrl();
+  if (!base) throw new Error('ยังไม่ได้ตั้งค่า Cloudflare Worker URL');
+  const headers = {
+    'x-admin-secret': sessionAdminSecret,
+    ...(options.body ? { 'Content-Type': 'application/json' } : {})
+  };
+  const res = await fetch(`${base}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    ...(options.body ? { body: JSON.stringify(options.body) } : {})
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function updateAdminModalView() {
+  const authBox = document.getElementById('admin-auth-box');
+  const workspace = document.getElementById('admin-workspace');
+  const loggedIn = Boolean(sessionAdminSecret);
+  setFlexVisible(authBox, !loggedIn);
+  setFlexVisible(workspace, loggedIn);
+}
+
+function openAdminModal() {
+  const modal = document.getElementById('admin-modal');
+  if (!modal) return;
+  setStatusBannerEl('admin-auth-error', '');
+  setStatusBannerEl('admin-grant-status', '');
+  setStatusBannerEl('admin-gift-status', '');
+  modal.classList.remove('hidden');
+  updateAdminModalView();
+  if (sessionAdminSecret) {
+    refreshAdminOverview();
+  } else {
+    setTimeout(() => document.getElementById('admin-secret-input')?.focus(), 50);
+  }
+  AudioEngine.click();
+}
+
+function closeAdminModal() {
+  document.getElementById('admin-modal')?.classList.add('hidden');
+}
+
+function logoutAdminPanel() {
+  sessionAdminSecret = '';
+  adminOverviewData = { players: [], grants: [], gifts: [] };
+  const secretInput = document.getElementById('admin-secret-input');
+  if (secretInput) secretInput.value = '';
+  updateAdminModalView();
+  AudioEngine.click();
+}
+
+function switchAdminTab(tabName) {
+  const isGrant = tabName !== 'gifts';
+  const gBtn = document.getElementById('admin-tab-grant-btn');
+  const fBtn = document.getElementById('admin-tab-gifts-btn');
+  const gTab = document.getElementById('admin-tab-grant');
+  const fTab = document.getElementById('admin-tab-gifts');
+
+  setFlexVisible(gTab, isGrant);
+  setFlexVisible(fTab, !isGrant);
+
+  if (gBtn && fBtn) {
+    if (isGrant) {
+      gBtn.classList.add('bg-white', 'text-indigo-700', 'shadow-xs');
+      gBtn.classList.remove('text-slate-600');
+      fBtn.classList.remove('bg-white', 'text-indigo-700', 'shadow-xs');
+      fBtn.classList.add('text-slate-600');
+    } else {
+      fBtn.classList.add('bg-white', 'text-indigo-700', 'shadow-xs');
+      fBtn.classList.remove('text-slate-600');
+      gBtn.classList.remove('bg-white', 'text-indigo-700', 'shadow-xs');
+      gBtn.classList.add('text-slate-600');
+    }
+  }
+  AudioEngine.click();
+}
+
+async function loginAdminPanel(e) {
+  if (e) e.preventDefault();
+  const inputEl = document.getElementById('admin-secret-input');
+  const btn = document.getElementById('admin-login-btn');
+  const secret = (inputEl?.value || '').trim();
+  if (!secret) {
+    setStatusBannerEl('admin-auth-error', '❌ กรุณากรอก ADMIN_SECRET ก่อนเข้าสู่ระบบ', 'rose');
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  setStatusBannerEl('admin-auth-error', '');
+  sessionAdminSecret = secret;
+
+  try {
+    const data = await adminFetchJson('/admin/overview');
+    adminOverviewData = {
+      players: data.players || [],
+      grants: data.grants || [],
+      gifts: data.gifts || []
+    };
+    updateAdminModalView();
+    renderAdminOverview();
+    AudioEngine.correct();
+  } catch (err) {
+    sessionAdminSecret = '';
+    updateAdminModalView();
+    AudioEngine.wrong();
+    setStatusBannerEl('admin-auth-error', `❌ ${err.message || 'ไม่สามารถยืนยันสิทธิ์ได้'}`, 'rose');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshAdminOverview() {
+  if (!sessionAdminSecret) return;
+  try {
+    const data = await adminFetchJson('/admin/overview');
+    adminOverviewData = {
+      players: data.players || [],
+      grants: data.grants || [],
+      gifts: data.gifts || []
+    };
+    renderAdminOverview();
+  } catch (err) {
+    if (err.status === 401 || err.status === 403) {
+      logoutAdminPanel();
+      setStatusBannerEl('admin-auth-error', `❌ ${err.message}`, 'rose');
+    } else {
+      setStatusBannerEl('admin-grant-status', `❌ ${err.message}`, 'rose');
+    }
+  }
+}
+
+function renderAdminOverview() {
+  const selectEl = document.getElementById('admin-player-select');
+  const grantsEl = document.getElementById('admin-grants-list');
+  const giftsEl = document.getElementById('admin-gifts-list');
+  const players = adminOverviewData.players || [];
+
+  if (selectEl) {
+    const prevVal = selectEl.value;
+    if (players.length === 0) {
+      selectEl.innerHTML = '<option value="">ยังไม่มีผู้เล่นในตารางออนไลน์ (ให้ผู้เล่นเปิดแอปก่อน)</option>';
+    } else {
+      selectEl.innerHTML = players.map(p => {
+        const pendingTag = p.pendingBonusStars > 0 ? ` [รอรับ +${p.pendingBonusStars}⭐]` : '';
+        return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.avatar || '🦁')} ${escapeHtml(p.name)} — ⭐ ${p.stars} (รวม ${p.lifetimeStars})${pendingTag}</option>`;
+      }).join('');
+      if (prevVal && players.some(p => p.id === prevVal)) {
+        selectEl.value = prevVal;
+      } else if (playersDb.activePlayerId && players.some(p => p.id === playersDb.activePlayerId)) {
+        selectEl.value = playersDb.activePlayerId;
+      }
+    }
+  }
+
+  if (grantsEl) {
+    const grants = adminOverviewData.grants || [];
+    grantsEl.innerHTML = grants.length === 0
+      ? '<div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center text-slate-400">ยังไม่มีดาวโบนัสค้างรับ (ทุกรายการส่งเข้ากระเป๋าผู้เล่นแล้ว)</div>'
+      : grants.map(g => `
+          <div class="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-bold text-slate-800 truncate">${escapeHtml(g.playerName || g.playerId)} • <span class="text-amber-700">+${g.amount} ⭐</span></div>
+              <div class="text-[11px] text-slate-500 truncate">${escapeHtml(g.note || '')}</div>
+            </div>
+            <button type="button" onclick="revokeAdminGrant('${escapeHtml(g.id)}')" class="px-2 py-1 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-rose-600 font-bold text-[11px] shrink-0 transition">
+              ยกเลิก
+            </button>
+          </div>
+        `).join('');
+  }
+
+  if (giftsEl) {
+    const gifts = adminOverviewData.gifts || [];
+    giftsEl.innerHTML = gifts.length === 0
+      ? '<div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center text-slate-400">ยังไม่ได้สร้าง Gift Code</div>'
+      : gifts.map(g => {
+          const usedCount = Array.isArray(g.usedBy) ? g.usedBy.length : 0;
+          const active = g.active !== false;
+          const badge = !active
+            ? '<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-bold">ปิดอยู่</span>'
+            : (usedCount >= g.maxUses
+              ? '<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">ใช้ครบแล้ว</span>'
+              : '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">ใช้งานได้</span>');
+          return `
+            <div class="p-2.5 rounded-xl bg-white border border-indigo-200/80 flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="tracking-wider font-extrabold text-indigo-800 text-xs">${escapeHtml(g.code)}</span>
+                  <span class="text-amber-700 font-bold">+${g.stars} ⭐</span>
+                  ${badge}
+                  <span class="text-[11px] text-slate-500">(${usedCount}/${g.maxUses} คน)</span>
+                </div>
+                <div class="text-[11px] text-slate-500 truncate">${escapeHtml(g.note || '')}</div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button type="button" onclick="copyAdminGiftCode('${escapeHtml(g.code)}')" class="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] transition">📋 คัดลอก</button>
+                <button type="button" onclick="toggleAdminGift('${escapeHtml(g.code)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">${active ? 'ปิด' : 'เปิด'}</button>
+                <button type="button" onclick="deleteAdminGift('${escapeHtml(g.code)}')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition">ลบ</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+  }
+}
+
+function setAdminGrantAmount(val) {
+  const inputEl = document.getElementById('admin-grant-amount');
+  if (inputEl) inputEl.value = String(val);
+  AudioEngine.click();
+}
+
+async function submitAdminGrantStars() {
+  const playerId = document.getElementById('admin-player-select')?.value || '';
+  const amount = Math.floor(Number(document.getElementById('admin-grant-amount')?.value || 0));
+  const note = (document.getElementById('admin-grant-note')?.value || '').trim() || 'โบนัสพิเศษจากผู้พัฒนา';
+  const btn = document.getElementById('admin-grant-submit-btn');
+
+  if (!playerId) {
+    setStatusBannerEl('admin-grant-status', '❌ กรุณาเลือกผู้เล่นที่ต้องการเพิ่มดาว', 'rose');
+    return;
+  }
+  if (!Number.isFinite(amount) || amount < 1 || amount > 5000) {
+    setStatusBannerEl('admin-grant-status', '❌ กรุณาระบุจำนวนดาว 1–5,000 ดาว', 'rose');
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  setStatusBannerEl('admin-grant-status', '⏳ กำลังส่งดาวโบนัส...', 'indigo');
+
+  try {
+    const data = await adminFetchJson('/admin/grant-stars', {
+      method: 'POST',
+      body: { playerId, amount, note }
+    });
+    adminOverviewData.grants = data.grants || [];
+    await refreshAdminOverview();
+    AudioEngine.correct();
+    setStatusBannerEl('admin-grant-status', `✅ เพิ่ม +${amount} ดาวให้ "${data.grant?.playerName || playerId}" เรียบร้อยแล้ว! (จะเข้ากระเป๋าทันทีเมื่อผู้เล่นซิงค์หรือเปิดเว็บ)`, 'emerald');
+    if (playerId === playersDb.activePlayerId) {
+      await syncActivePlayerToCloud(true, true);
+      await refreshAdminOverview();
+    }
+  } catch (err) {
+    AudioEngine.wrong();
+    setStatusBannerEl('admin-grant-status', `❌ ${err.message}`, 'rose');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function revokeAdminGrant(grantId) {
+  try {
+    const data = await adminFetchJson('/admin/revoke-grant', {
+      method: 'POST',
+      body: { grantId }
+    });
+    adminOverviewData.grants = data.grants || [];
+    await refreshAdminOverview();
+    AudioEngine.click();
+  } catch (err) {
+    setStatusBannerEl('admin-grant-status', `❌ ${err.message}`, 'rose');
+  }
+}
+
+async function submitAdminCreateGift() {
+  const code = (document.getElementById('admin-gift-code')?.value || '').trim().toUpperCase();
+  const stars = Math.floor(Number(document.getElementById('admin-gift-stars')?.value || 0));
+  const maxUses = Math.floor(Number(document.getElementById('admin-gift-max-uses')?.value || 1));
+  const note = (document.getElementById('admin-gift-note')?.value || '').trim() || 'ของขวัญจากผู้พัฒนา';
+  const btn = document.getElementById('admin-gift-create-btn');
+
+  if (code && !/^[A-Z0-9_-]{4,24}$/.test(code)) {
+    setStatusBannerEl('admin-gift-status', '❌ ชื่อโค้ดต้องเป็น A-Z, 0-9, -, _ ยาว 4–24 ตัวอักษร', 'rose');
+    return;
+  }
+  if (!Number.isFinite(stars) || stars < 1 || stars > 5000) {
+    setStatusBannerEl('admin-gift-status', '❌ จำนวนดาวต้องอยู่ระหว่าง 1–5,000 ดาว', 'rose');
+    return;
+  }
+  if (!Number.isFinite(maxUses) || maxUses < 1 || maxUses > 1000) {
+    setStatusBannerEl('admin-gift-status', '❌ จำนวนสิทธิ์ใช้โค้ดต้องอยู่ระหว่าง 1–1,000 คน', 'rose');
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  setStatusBannerEl('admin-gift-status', '⏳ กำลังสร้าง Gift Code...', 'indigo');
+
+  try {
+    const data = await adminFetchJson('/admin/gift-codes', {
+      method: 'POST',
+      body: { action: 'create', code, stars, maxUses, note }
+    });
+    adminOverviewData.gifts = data.gifts || [];
+    const codeInput = document.getElementById('admin-gift-code');
+    if (codeInput) codeInput.value = '';
+    renderAdminOverview();
+    AudioEngine.correct();
+    setStatusBannerEl('admin-gift-status', `✅ สร้างโค้ด "${data.gift.code}" (+${data.gift.stars} ⭐ • ใช้ได้ ${data.gift.maxUses} คน) เรียบร้อย!`, 'emerald');
+  } catch (err) {
+    AudioEngine.wrong();
+    setStatusBannerEl('admin-gift-status', `❌ ${err.message}`, 'rose');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function toggleAdminGift(code) {
+  try {
+    const data = await adminFetchJson('/admin/gift-codes', {
+      method: 'POST',
+      body: { action: 'toggle', code }
+    });
+    adminOverviewData.gifts = data.gifts || [];
+    renderAdminOverview();
+    AudioEngine.click();
+  } catch (err) {
+    setStatusBannerEl('admin-gift-status', `❌ ${err.message}`, 'rose');
+  }
+}
+
+async function deleteAdminGift(code) {
+  try {
+    const data = await adminFetchJson('/admin/gift-codes', {
+      method: 'POST',
+      body: { action: 'delete', code }
+    });
+    adminOverviewData.gifts = data.gifts || [];
+    renderAdminOverview();
+    AudioEngine.click();
+  } catch (err) {
+    setStatusBannerEl('admin-gift-status', `❌ ${err.message}`, 'rose');
+  }
+}
+
+function copyAdminGiftCode(code) {
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(code).catch(() => {});
+  }
+  showStarToast(`📋 คัดลอกโค้ด "${code}" แล้ว!`);
+  AudioEngine.click();
 }
 
 function setLeaderboardScope(scope) {
@@ -3516,6 +4014,10 @@ function openStatsModal(tab = statsModalTab) {
   document.getElementById('stats-modal')?.classList.remove('hidden');
   switchStatsModalTab(tab || 'rewards');
   AudioEngine.click();
+  if (Date.now() - lastCloudCheckAt > 4000) {
+    lastCloudCheckAt = Date.now();
+    syncActivePlayerToCloud(false);
+  }
 }
 
 function closeStatsModal() {
@@ -3672,9 +4174,11 @@ function resetSavedProgress() {
     if (!confirm('ต้องการล้างสถิติ ดาวสะสม ถ้วยรางวัล และคำที่ตอบผิดทั้งหมดใช่หรือไม่?')) return;
     const keepPin = userProgress.parentPinHash || '';
     const keepCap = getDailyStarCap(userProgress);
+    const keepClaimed = Array.isArray(userProgress.claimedGrantIds) ? userProgress.claimedGrantIds : [];
     userProgress = getDefaultProgress();
     userProgress.parentPinHash = keepPin;
     userProgress.dailyStarCap = keepCap;
+    userProgress.claimedGrantIds = keepClaimed;
     weakOnlyMode = false;
     tamperDetected = false;
     saveUserProgress();
