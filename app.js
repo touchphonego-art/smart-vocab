@@ -33,9 +33,11 @@ let tesseractLoadPromise = null;
 const ocrWorkers = {};
 let ocrActiveProgressHandler = null;
 const DEFAULT_GEMINI_PROXY_URL = 'https://smartvocab-ai.touchphonego.workers.dev';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const LEGACY_GEMINI_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']);
 let geminiProxyUrl = '';
 let geminiApiKey = '';
-let geminiModel = 'gemini-2.5-flash';
+let geminiModel = DEFAULT_GEMINI_MODEL;
 let geminiMode = 'fallback'; // 'fallback' | 'always' | 'off'
 
 function getActiveGeminiProxyUrl() {
@@ -972,24 +974,33 @@ async function describeGeminiHttpError(res) {
 async function sendGeminiRequest({ model, payload, signal, overrideProxyUrl = '', overrideKey = '' }) {
   const proxyUrl = (overrideProxyUrl || getActiveGeminiProxyUrl()).trim();
   const key = (overrideKey || geminiApiKey).trim();
-  if (proxyUrl) {
-    return fetch(proxyUrl, {
+  const runOnce = (targetModel) => {
+    if (proxyUrl) {
+      return fetch(proxyUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ model: targetModel, ...payload })
+      });
+    }
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
+    return fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': key
+      },
       signal,
-      body: JSON.stringify({ model, ...payload })
+      body: JSON.stringify(payload)
     });
+  };
+
+  let res = await runOnce(model);
+  if (res.status === 404) {
+    const fallbackModel = model === 'gemini-3.5-flash-lite' ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
+    res = await runOnce(fallbackModel);
   }
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  return fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': key
-    },
-    signal,
-    body: JSON.stringify(payload)
-  });
+  return res;
 }
 
 async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, ocrNote = '') {
@@ -1785,7 +1796,7 @@ function updateGeminiUI() {
 function saveGeminiPreferences() {
   const modelSel = document.getElementById('gemini-model-select');
   const modeSel = document.getElementById('gemini-mode-select');
-  if (modelSel) geminiModel = modelSel.value || 'gemini-2.5-flash';
+  if (modelSel) geminiModel = modelSel.value || DEFAULT_GEMINI_MODEL;
   if (modeSel) geminiMode = modeSel.value || 'fallback';
   try {
     localStorage.setItem('smartvocab_gemini_model', geminiModel);
@@ -1868,7 +1879,7 @@ async function testGeminiApiKey() {
   }
 
   const modelSel = document.getElementById('gemini-model-select');
-  const testModel = modelSel?.value || geminiModel || 'gemini-2.5-flash';
+  const testModel = modelSel?.value || geminiModel || DEFAULT_GEMINI_MODEL;
   showGeminiStatusMsg(`⏳ กำลังทดสอบเชื่อมต่อ ${proxyToTest ? 'Proxy → ' : ''}${testModel}...`, 'slate');
 
   try {
@@ -2005,7 +2016,8 @@ window.addEventListener('DOMContentLoaded', () => {
     if (savedAutoOcr !== null) autoOcrPen = savedAutoOcr === '1';
     geminiProxyUrl = localStorage.getItem('smartvocab_gemini_proxy_url') || '';
     geminiApiKey = localStorage.getItem('smartvocab_gemini_api_key') || '';
-    geminiModel = localStorage.getItem('smartvocab_gemini_model') || 'gemini-2.5-flash';
+    const savedGeminiModel = localStorage.getItem('smartvocab_gemini_model') || '';
+    geminiModel = (!savedGeminiModel || LEGACY_GEMINI_MODELS.has(savedGeminiModel)) ? DEFAULT_GEMINI_MODEL : savedGeminiModel;
     geminiMode = localStorage.getItem('smartvocab_gemini_mode') || 'fallback';
   } catch (_) {
     applyFont('sarabun', false);
