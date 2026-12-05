@@ -982,10 +982,25 @@
         <div class="p-3 rounded-2xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 border border-purple-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div class="text-xs font-extrabold text-purple-900">🏆 ตารางแข่งคะแนนคนเก่ง</div>
-            <div class="text-[11px] text-purple-700">จัดอันดับจากคะแนนสะสมรวม (ตอบผิดโดนหัก -1 ดาว!)</div>
+            <div id="leaderboard-sync-status" class="text-[11px] text-purple-700">🟢 กำลังเชื่อมตารางออนไลน์ทุกเครื่อง...</div>
           </div>
-          <button type="button" onclick="openPlayerModal()" class="px-3 py-1.5 rounded-xl bg-white hover:bg-purple-100 border border-purple-200 text-purple-800 text-xs font-bold transition shadow-xs">
-            ➕ เพิ่ม/สลับผู้เล่น
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="refreshCloudLeaderboardManual()" class="px-2.5 py-1.5 rounded-xl bg-white hover:bg-purple-100 border border-purple-200 text-purple-800 text-xs font-bold transition shadow-xs" title="อัปเดตอันดับล่าสุด">
+              🔄
+            </button>
+            <button type="button" onclick="openPlayerModal()" class="px-3 py-1.5 rounded-xl bg-white hover:bg-purple-100 border border-purple-200 text-purple-800 text-xs font-bold transition shadow-xs">
+              ➕ เพิ่ม/สลับผู้เล่น
+            </button>
+          </div>
+        </div>
+
+        <!-- Global vs Local Scope Switch -->
+        <div class="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
+          <button type="button" id="lb-scope-global-btn" onclick="setLeaderboardScope('global')" class="py-1.5 px-2.5 rounded-lg bg-white text-purple-800 shadow-xs transition">
+            🌐 ออนไลน์ทุกเครื่อง (Global)
+          </button>
+          <button type="button" id="lb-scope-local-btn" onclick="setLeaderboardScope('local')" class="py-1.5 px-2.5 rounded-lg text-slate-600 hover:text-slate-900 transition">
+            📱 เครื่องนี้ &amp; เพื่อน
           </button>
         </div>
 

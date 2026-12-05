@@ -74,6 +74,10 @@ let playersDb = {
 };
 let selectedLoginAvatar = '🦁';
 let statsModalTab = 'rewards';
+let leaderboardScope = 'global'; // 'global' | 'local'
+let cloudLeaderboardCache = [];
+let cloudLeaderboardStatus = 'idle'; // 'idle' | 'loading' | 'online' | 'offline' | 'unconfigured'
+let leaderboardSyncTimer = null;
 let tamperDetected = false;
 let parentUnlockedUntil = 0;
 let parentLockAction = null;
@@ -2108,6 +2112,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
   if (!playersDb.activePlayerId || !playersDb.players[playersDb.activePlayerId]) {
     openPlayerModal(true);
+    fetchCloudLeaderboard();
+  } else {
+    syncActivePlayerToCloud(true);
   }
 
   document.addEventListener('click', (e) => {
@@ -2303,12 +2310,21 @@ function tryReadVerifiedLegacyProgress() {
   return null;
 }
 
+function generatePlayerToken() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${crypto.randomUUID().replace(/-/g, '')}${Math.random().toString(36).slice(2, 8)}`;
+  }
+  return `tok_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function savePlayersDb() {
   try {
     if (playersDb.activePlayerId && playersDb.players[playersDb.activePlayerId]) {
+      const act = playersDb.players[playersDb.activePlayerId];
+      if (!act.playerToken) act.playerToken = generatePlayerToken();
       userProgress.integritySig = computeProgressSignature(userProgress);
-      playersDb.players[playersDb.activePlayerId].progress = hydrateVerifiedProgress(userProgress);
-      playersDb.players[playersDb.activePlayerId].progress.integritySig = userProgress.integritySig;
+      act.progress = hydrateVerifiedProgress(userProgress);
+      act.progress.integritySig = userProgress.integritySig;
     }
     playersDb.dbSig = computePlayersDbSignature(playersDb);
     const jsonStr = JSON.stringify(playersDb);
@@ -2333,6 +2349,7 @@ function loadUserProgress() {
         id: String(p.id || id),
         name: String(p.name).slice(0, 20),
         avatar: String(p.avatar || '🦁'),
+        playerToken: String(p.playerToken || generatePlayerToken()),
         createdAt: String(p.createdAt || getTodayDateStr()),
         progress: hydrateVerifiedProgress(p.progress || {})
       };
@@ -2495,6 +2512,7 @@ function activatePlayerProfile(playerId) {
   updateProgressBadges();
   document.getElementById('player-login-modal')?.classList.add('hidden');
   refreshActiveTab();
+  syncActivePlayerToCloud(true);
 }
 
 function switchPlayerProfile(playerId) {
@@ -2548,6 +2566,7 @@ function submitPlayerLogin(e) {
     id: newId,
     name: rawName.slice(0, 20),
     avatar: selectedLoginAvatar || '🦁',
+    playerToken: generatePlayerToken(),
     createdAt: getTodayDateStr(),
     progress: initialProgress
   };
@@ -2610,6 +2629,7 @@ function addStar(points = 1, logInfo = null) {
     AudioEngine.celebrate();
     showStarToast(`${unlocked.icon} ปลดล็อกถ้วยใหม่ "${unlocked.title}"! (${unlocked.desc})`);
   }
+  scheduleCloudLeaderboardSync();
 }
 
 function deductStar(points = 1, logInfo = null) {
@@ -2628,6 +2648,7 @@ function deductStar(points = 1, logInfo = null) {
     appendRewardLog(logInfo.badge || '💔 -1', logInfo.text || 'ตอบผิด (หักดาว)');
   }
   updateStarBadgeUI();
+  scheduleCloudLeaderboardSync();
   return actualDeduct > 0 || hadStars;
 }
 
@@ -2787,6 +2808,7 @@ function redeemStarsForBaht(starsToRedeem) {
     updateStarBadgeUI();
     AudioEngine.celebrate();
     openStatsModal();
+    syncActivePlayerToCloud(true);
     showStarToast(`🎁 แลกเงินรางวัล ฿${bahtStr} เรียบร้อย! (ถ้วยรางวัลทั้งหมดยังอยู่ครบ)`);
   });
 }
@@ -2811,6 +2833,29 @@ function getAccuracyPercent(stats) {
 }
 
 function buildLeaderboardEntries() {
+  if (leaderboardScope === 'global' && cloudLeaderboardCache.length > 0) {
+    const activeId = playersDb.activePlayerId;
+    return cloudLeaderboardCache.map((p) => {
+      const lifetime = Math.max(p.stars || 0, p.lifetimeStars || 0);
+      const rank = getCurrentRank(lifetime);
+      return {
+        id: p.id,
+        name: p.name,
+        avatar: p.avatar || '🦁',
+        stars: p.stars || 0,
+        lifetimeStars: lifetime,
+        accuracy: p.accuracy ?? 100,
+        bestCombo: p.bestCombo || 0,
+        streakDays: p.streakDays || 0,
+        trophies: p.trophies ?? TROPHY_MILESTONES.filter(m => lifetime >= m.stars).length,
+        rankIcon: p.rankIcon || rank.icon,
+        rankTitle: p.rankTitle || rank.title,
+        isCurrent: p.id === activeId,
+        isRival: false
+      };
+    });
+  }
+
   const entries = [];
   const activeId = playersDb.activePlayerId;
 
@@ -2865,6 +2910,151 @@ function buildLeaderboardEntries() {
   return entries;
 }
 
+function getCloudLeaderboardUrl() {
+  const base = (getActiveGeminiProxyUrl() || DEFAULT_GEMINI_PROXY_URL || '').replace(/\/+$/, '');
+  return base ? `${base}/leaderboard` : '';
+}
+
+function updateLeaderboardSyncUI() {
+  const el = document.getElementById('leaderboard-sync-status');
+  const gBtn = document.getElementById('lb-scope-global-btn');
+  const lBtn = document.getElementById('lb-scope-local-btn');
+
+  if (gBtn && lBtn) {
+    if (leaderboardScope === 'global') {
+      gBtn.classList.add('bg-white', 'text-purple-800', 'shadow-xs');
+      gBtn.classList.remove('text-slate-600');
+      lBtn.classList.remove('bg-white', 'text-purple-800', 'shadow-xs');
+      lBtn.classList.add('text-slate-600');
+    } else {
+      lBtn.classList.add('bg-white', 'text-purple-800', 'shadow-xs');
+      lBtn.classList.remove('text-slate-600');
+      gBtn.classList.remove('bg-white', 'text-purple-800', 'shadow-xs');
+      gBtn.classList.add('text-slate-600');
+    }
+  }
+
+  if (!el) return;
+  if (leaderboardScope === 'local') {
+    el.textContent = '📱 แสดงรายชื่อในเครื่องนี้และเพื่อนที่เพิ่มรหัสไว้';
+  } else if (cloudLeaderboardStatus === 'loading') {
+    el.textContent = '⏳ กำลังซิงก์อันดับออนไลน์จากทุกเครื่อง...';
+  } else if (cloudLeaderboardStatus === 'online') {
+    el.textContent = `🟢 ออนไลน์เรียลไทม์ • รวมผู้เล่นจากทุกเครื่อง (${cloudLeaderboardCache.length} คน)`;
+  } else if (cloudLeaderboardStatus === 'unconfigured') {
+    el.textContent = '🟡 Cloudflare KV ยังไม่ผูก • แสดงข้อมูลในเครื่องชั่วคราว';
+  } else if (cloudLeaderboardStatus === 'offline') {
+    el.textContent = '🟡 ออฟไลน์ • แสดงข้อมูลในเครื่องชั่วคราว';
+  } else {
+    el.textContent = '🌐 กระดานอันดับออนไลน์ทุกเครื่อง';
+  }
+}
+
+async function fetchCloudLeaderboard() {
+  const url = getCloudLeaderboardUrl();
+  if (!url) {
+    cloudLeaderboardStatus = 'unconfigured';
+    updateLeaderboardSyncUI();
+    return;
+  }
+  cloudLeaderboardStatus = 'loading';
+  updateLeaderboardSyncUI();
+  try {
+    const res = await fetch(url, { method: 'GET' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data?.kvConfigured === false) {
+      cloudLeaderboardStatus = 'unconfigured';
+    } else if (Array.isArray(data?.players)) {
+      cloudLeaderboardCache = data.players;
+      cloudLeaderboardStatus = 'online';
+    }
+  } catch (_) {
+    cloudLeaderboardStatus = 'offline';
+  }
+  updateLeaderboardSyncUI();
+  updateLeaderboardRankBadge();
+  if (statsModalTab === 'leaderboard') renderLeaderboard();
+}
+
+function scheduleCloudLeaderboardSync() {
+  clearTimeout(leaderboardSyncTimer);
+  leaderboardSyncTimer = setTimeout(() => {
+    syncActivePlayerToCloud(false);
+  }, 1200);
+}
+
+async function syncActivePlayerToCloud(forceRefresh = false) {
+  const url = getCloudLeaderboardUrl();
+  const pl = playersDb.activePlayerId ? playersDb.players[playersDb.activePlayerId] : null;
+  if (!url || !pl) {
+    if (forceRefresh) await fetchCloudLeaderboard();
+    return;
+  }
+
+  if (!pl.playerToken) {
+    pl.playerToken = generatePlayerToken();
+    savePlayersDb();
+  }
+
+  const s = userProgress.stats;
+  const lifetime = Math.max(s.totalStars || 0, s.lifetimeStars || 0);
+  const rank = getCurrentRank(lifetime);
+  const payload = {
+    playerId: pl.id,
+    token: pl.playerToken,
+    name: pl.name,
+    avatar: pl.avatar,
+    stars: s.totalStars || 0,
+    lifetimeStars: lifetime,
+    accuracy: getAccuracyPercent(s),
+    bestCombo: s.bestCombo || 0,
+    streakDays: s.streakDays || 0,
+    trophies: TROPHY_MILESTONES.filter(m => lifetime >= m.stars).length,
+    rankIcon: rank.icon,
+    rankTitle: rank.title
+  };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => null);
+    if (data?.kvConfigured === false) {
+      cloudLeaderboardStatus = 'unconfigured';
+    } else if (res.ok && Array.isArray(data?.players)) {
+      cloudLeaderboardCache = data.players;
+      cloudLeaderboardStatus = 'online';
+    } else if (forceRefresh) {
+      await fetchCloudLeaderboard();
+      return;
+    }
+  } catch (_) {
+    cloudLeaderboardStatus = 'offline';
+  }
+
+  updateLeaderboardSyncUI();
+  updateLeaderboardRankBadge();
+  if (statsModalTab === 'leaderboard') renderLeaderboard();
+}
+
+function setLeaderboardScope(scope) {
+  leaderboardScope = scope === 'local' ? 'local' : 'global';
+  updateLeaderboardSyncUI();
+  renderLeaderboard();
+  if (leaderboardScope === 'global') {
+    syncActivePlayerToCloud(true);
+  }
+  AudioEngine.click();
+}
+
+function refreshCloudLeaderboardManual() {
+  AudioEngine.click();
+  syncActivePlayerToCloud(true);
+}
+
 function updateLeaderboardRankBadge() {
   const el = document.getElementById('leaderboard-rank-num');
   if (!el) return;
@@ -2876,6 +3066,7 @@ function updateLeaderboardRankBadge() {
 function renderLeaderboard() {
   const container = document.getElementById('leaderboard-list');
   if (!container) return;
+  updateLeaderboardSyncUI();
   const entries = buildLeaderboardEntries();
   if (entries.length === 0) {
     container.innerHTML = '<div class="p-4 text-center text-xs text-slate-400">ยังไม่มีข้อมูลผู้เล่น</div>';
@@ -3045,6 +3236,7 @@ function switchStatsModalTab(tab) {
     rBtn?.classList.remove('bg-white', 'text-amber-800', 'shadow-xs');
     rBtn?.classList.add('text-slate-600');
     renderLeaderboard();
+    syncActivePlayerToCloud(true);
   } else {
     lView?.classList.add('hidden');
     rView?.classList.remove('hidden');
