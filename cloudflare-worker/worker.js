@@ -1,0 +1,137 @@
+const ALLOWED_ORIGINS = new Set([
+  'https://touchphonego-art.github.io',
+  'http://localhost:8080',
+  'http://127.0.0.1:8080'
+]);
+
+const ALLOWED_MODELS = new Set([
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash'
+]);
+
+const MAX_BODY_BYTES = 600 * 1024;
+
+function getAllowedOrigin(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  if (!origin) return null;
+  if (ALLOWED_ORIGINS.has(origin)) return origin;
+
+  if (env.EXTRA_ALLOWED_ORIGIN) {
+    const extras = String(env.EXTRA_ALLOWED_ORIGIN)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (extras.includes(origin)) return origin;
+  }
+  return null;
+}
+
+function jsonResponse(data, status = 200, corsOrigin = '*') {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...(corsOrigin ? { 'Access-Control-Allow-Origin': corsOrigin } : {}),
+      'Vary': 'Origin'
+    }
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const allowedOrigin = getAllowedOrigin(request, env);
+
+    // Handle CORS preflight
+    if (request.method === 'OPTIONS') {
+      if (!allowedOrigin) {
+        return new Response('Forbidden Origin', { status: 403 });
+      }
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': allowedOrigin,
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+          'Access-Control-Max-Age': '86400',
+          'Vary': 'Origin'
+        }
+      });
+    }
+
+    // Simple health check when opening Worker URL in browser
+    if (request.method === 'GET' && url.pathname === '/') {
+      return jsonResponse({
+        ok: true,
+        service: 'SmartVocab Gemini Proxy',
+        hasApiKey: Boolean(env.GEMINI_API_KEY)
+      }, 200, allowedOrigin || '*');
+    }
+
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'Method Not Allowed' }, 405, allowedOrigin || '');
+    }
+
+    if (!allowedOrigin) {
+      return jsonResponse({ error: 'Forbidden Origin' }, 403, '');
+    }
+
+    if (!env.GEMINI_API_KEY) {
+      return jsonResponse({ error: 'GEMINI_API_KEY secret is not configured in Cloudflare Worker' }, 500, allowedOrigin);
+    }
+
+    let rawBody = '';
+    try {
+      rawBody = await request.text();
+    } catch (_) {
+      return jsonResponse({ error: 'Unable to read request body' }, 400, allowedOrigin);
+    }
+
+    if (!rawBody || rawBody.length > MAX_BODY_BYTES) {
+      return jsonResponse({ error: 'Payload missing or too large' }, 413, allowedOrigin);
+    }
+
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch (_) {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, allowedOrigin);
+    }
+
+    const model = ALLOWED_MODELS.has(body?.model) ? body.model : 'gemini-2.5-flash';
+    const contents = Array.isArray(body?.contents) ? body.contents : null;
+    if (!contents || contents.length === 0) {
+      return jsonResponse({ error: 'Missing contents array' }, 400, allowedOrigin);
+    }
+
+    const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const upstreamPayload = {
+      contents,
+      ...(body?.generationConfig ? { generationConfig: body.generationConfig } : {})
+    };
+
+    try {
+      const upstreamRes = await fetch(upstreamUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': env.GEMINI_API_KEY
+        },
+        body: JSON.stringify(upstreamPayload)
+      });
+
+      const upstreamText = await upstreamRes.text();
+      return new Response(upstreamText, {
+        status: upstreamRes.status,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': allowedOrigin,
+          'Vary': 'Origin'
+        }
+      });
+    } catch (_) {
+      return jsonResponse({ error: 'Failed to reach Google Gemini API' }, 502, allowedOrigin);
+    }
+  }
+};
