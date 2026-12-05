@@ -1,4 +1,4 @@
-const CACHE_NAME = 'smartvocab-v7';
+const CACHE_NAME = 'smartvocab-v8';
 const FONT_CACHE_NAME = 'smartvocab-fonts-v1';
 const AUDIO_CACHE_NAME = 'smartvocab-audio-v1';
 const GOOGLE_FONTS_CSS_URL = 'https://fonts.googleapis.com/css2?family=Andika:wght@400;700&family=Mali:wght@400;600;700&family=Prompt:wght@400;600;700&family=Sarabun:wght@400;600;700;800&display=swap';

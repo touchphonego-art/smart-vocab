@@ -462,6 +462,7 @@ const CanvasManager = {
     }
 
     ctx.restore();
+    updateThaiColorLegend();
   },
 
   redrawInk() {
@@ -598,6 +599,13 @@ function toggleThaiColorGuide() {
   }
 }
 
+function updateThaiColorLegend() {
+  const legend = document.getElementById('thai-color-legend');
+  if (!legend) return;
+  const visible = Boolean(currentCategory?.lang === 'th' && CanvasManager.showGhostGuide && CanvasManager.thaiColorGuide);
+  legend.classList.toggle('hidden', !visible);
+}
+
 function updateThaiColorGuideBtnUI() {
   const btn = document.getElementById('thai-color-guide-btn');
   if (!btn) return;
@@ -607,6 +615,7 @@ function updateThaiColorGuideBtnUI() {
   btn.classList.toggle('text-white', CanvasManager.thaiColorGuide);
   btn.classList.toggle('bg-purple-50', !CanvasManager.thaiColorGuide);
   btn.classList.toggle('text-purple-700', !CanvasManager.thaiColorGuide);
+  updateThaiColorLegend();
 }
 
 function toggleGhostGuide() {
@@ -843,6 +852,7 @@ function setVoiceGender(gender) {
 
   updateVoiceGenderUI();
   populateVoiceSelect();
+  updateSettingsSummary();
   AudioEngine.click();
 
   const lang = currentCategory?.lang || 'en';
@@ -868,6 +878,7 @@ function onVoiceSelectChange() {
     localStorage.setItem('smartvocab_voice_uri', selectedVoiceURI);
     localStorage.setItem('smartvocab_voice_gender', voiceGender);
   } catch (_) {}
+  updateSettingsSummary();
 
   const lang = currentCategory?.lang || 'en';
   const sample = lang === 'th' ? (voiceGender === 'male' ? 'สวัสดีครับ' : 'สวัสดีค่ะ') : 'Hello';
@@ -1035,7 +1046,36 @@ function toggleSpeechSpeed() {
   else if (speechRate === 0.75) speechRate = 1.25;
   else speechRate = 1.0;
   document.getElementById('speed-label').textContent = `${speechRate}x`;
+  updateSettingsSummary();
   AudioEngine.click();
+}
+
+function toggleParentPanel(forceState) {
+  const panel = document.getElementById('parent-panel');
+  const btn = document.getElementById('parent-panel-btn');
+  if (!panel || !btn) return;
+  const shouldOpen = typeof forceState === 'boolean' ? forceState : panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !shouldOpen);
+  btn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+  btn.classList.toggle('bg-indigo-600', shouldOpen);
+  btn.classList.toggle('text-white', shouldOpen);
+  btn.classList.toggle('border-indigo-600', shouldOpen);
+  btn.classList.toggle('bg-slate-50', !shouldOpen);
+  btn.classList.toggle('text-slate-700', !shouldOpen);
+  btn.classList.toggle('border-slate-200', !shouldOpen);
+  AudioEngine.click();
+}
+
+function updateSettingsSummary() {
+  const el = document.getElementById('settings-summary-text');
+  if (!el) return;
+  const fontLabels = { sarabun: 'Sarabun', mali: 'Mali', prompt: 'Prompt' };
+  const voiceLabel = voiceGender === 'male' ? 'เสียงผู้ชาย' : 'เสียงผู้หญิง';
+  const extras = [];
+  if (repeatSpeak) extras.push('อ่านซ้ำ 2 รอบ');
+  if (speakMeaning) extras.push('อ่านคำแปลไทย');
+  const extraText = extras.length > 0 ? ` • ${extras.join(' + ')}` : '';
+  el.textContent = `${fontLabels[currentFont] || 'Sarabun'} • ${voiceLabel} • ${speechRate}x${extraText}`;
 }
 
 function updateRepeatAndMeaningUI() {
@@ -1068,6 +1108,7 @@ function toggleRepeatSpeak() {
   repeatSpeak = !repeatSpeak;
   try { localStorage.setItem('smartvocab_repeat_speak', repeatSpeak ? '1' : '0'); } catch (_) {}
   updateRepeatAndMeaningUI();
+  updateSettingsSummary();
   AudioEngine.click();
 }
 
@@ -1075,6 +1116,7 @@ function toggleSpeakMeaning() {
   speakMeaning = !speakMeaning;
   try { localStorage.setItem('smartvocab_speak_meaning', speakMeaning ? '1' : '0'); } catch (_) {}
   updateRepeatAndMeaningUI();
+  updateSettingsSummary();
   AudioEngine.click();
 }
 
@@ -1100,6 +1142,7 @@ function applyFont(fontKey, playSound = false) {
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => CanvasManager.redrawGuide());
   }
+  updateSettingsSummary();
   if (playSound) AudioEngine.click();
 }
 
@@ -1135,6 +1178,7 @@ window.addEventListener('DOMContentLoaded', () => {
   }
   updateVoiceGenderUI();
   updateRepeatAndMeaningUI();
+  updateSettingsSummary();
 
   if ('speechSynthesis' in window) {
     refreshVoiceCache();
