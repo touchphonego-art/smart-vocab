@@ -1,0 +1,101 @@
+name: Generate Meaning Neural Audio
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-audio:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install edge-tts
+        run: pip install --no-cache-dir edge-tts
+
+      - name: Export vocabulary JSON from data.js
+        run: |
+          node -e "const fs = require('fs'); const code = fs.readFileSync('data.js', 'utf8'); const data = new Function(code + '; return VOCAB_DATA;')(); fs.writeFileSync('vocab_dump.json', JSON.stringify(data));"
+
+      - name: Generate meaning and sample Neural MP3s
+        run: |
+          python - << 'PY'
+          import asyncio, json, os, sys
+          import edge_tts
+
+          with open('vocab_dump.json', 'r', encoding='utf-8') as f:
+              data = json.load(f)
+
+          tasks = []
+          for cat in data['categories']:
+              cat_id = cat['id']
+              out_dir = os.path.join('audio', cat_id)
+              os.makedirs(out_dir, exist_ok=True)
+              for w in cat['words']:
+                  meaning = str(w.get('meaning', '')).strip()
+                  if not meaning:
+                      continue
+                  for gender, voice in (('female', 'th-TH-PremwadeeNeural'), ('male', 'th-TH-NiwatNeural')):
+                      out_path = os.path.join(out_dir, f"{w['id']}_meaning_{gender}.mp3")
+                      if not (os.path.exists(out_path) and os.path.getsize(out_path) > 0):
+                          tasks.append((meaning, voice, out_path))
+
+          samples = [
+              ('สวัสดีค่ะ', 'th-TH-PremwadeeNeural', os.path.join('audio', 'sample_th_female.mp3')),
+              ('สวัสดีครับ', 'th-TH-NiwatNeural', os.path.join('audio', 'sample_th_male.mp3')),
+              ('Hello', 'en-US-AriaNeural', os.path.join('audio', 'sample_en_female.mp3')),
+              ('Hello', 'en-US-GuyNeural', os.path.join('audio', 'sample_en_male.mp3')),
+          ]
+          for text, voice, out_path in samples:
+              if not (os.path.exists(out_path) and os.path.getsize(out_path) > 0):
+                  tasks.append((text, voice, out_path))
+
+          print(f"Total audio files to generate: {len(tasks)}")
+
+          async def synth_one(sem, text, voice, out_path):
+              async with sem:
+                  for attempt in range(4):
+                      try:
+                          comm = edge_tts.Communicate(text, voice)
+                          await comm.save(out_path)
+                          if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                              return True
+                      except Exception as e:
+                          if attempt == 3:
+                              print(f"FAILED {out_path}: {e}", file=sys.stderr)
+                              return False
+                          await asyncio.sleep(1.5 * (attempt + 1))
+                  return False
+
+          async def main():
+              sem = asyncio.Semaphore(10)
+              results = await asyncio.gather(*(synth_one(sem, t, v, p) for t, v, p in tasks))
+              failed = sum(1 for r in results if not r)
+              print(f"Generated {len(results) - failed}/{len(results)} files. Failed: {failed}")
+              if failed > 0:
+                  sys.exit(1)
+
+          asyncio.run(main())
+          os.remove('vocab_dump.json')
+          PY
+
+      - name: Commit and push generated MP3s
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add audio/
+          if git diff --staged --quiet; then
+            echo "No new audio files to commit."
+          else
+            git commit -m "Add Neural TTS meaning and sample MP3 audio files"
+            git pull --rebase origin main
+            git push origin main
+          fi
