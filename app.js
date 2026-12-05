@@ -32,6 +32,9 @@ let ocrRunToken = 0;
 let tesseractLoadPromise = null;
 const ocrWorkers = {};
 let ocrActiveProgressHandler = null;
+let geminiApiKey = '';
+let geminiModel = 'gemini-2.5-flash';
+let geminiMode = 'fallback'; // 'fallback' | 'always' | 'off'
 let speakTimer = null;
 let weakOnlyMode = false;
 
@@ -693,9 +696,15 @@ function updateAutoRevealPenUI() {
     } else if (penAnswerRevealed) {
       status.textContent = '✅ แสดงคำเฉลยแล้ว • ตรวจสอบและกดให้คะแนนด้านล่างได้';
     } else if (autoRevealPen) {
-      status.textContent = autoOcrPen
-        ? 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยและอ่านลายมือให้คะแนนอัตโนมัติ'
-        : 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยให้อัตโนมัติ';
+      if (geminiApiKey && geminiMode === 'always' && autoOcrPen) {
+        status.textContent = 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยและให้ Gemini AI ตรวจลายมือให้อัตโนมัติ';
+      } else if (geminiApiKey && geminiMode === 'fallback' && autoOcrPen) {
+        status.textContent = 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ (OCR ตรวจก่อน + มี Gemini AI สำรอง)';
+      } else {
+        status.textContent = autoOcrPen
+          ? 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยและอ่านลายมือให้คะแนนอัตโนมัติ'
+          : 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยให้อัตโนมัติ';
+      }
     } else {
       status.textContent = 'ปิดเฉลยอัตโนมัติอยู่ • กดปุ่มแสดงคำเฉลยเมื่อพร้อม';
     }
@@ -855,6 +864,194 @@ function normalizeOcrText(str, lang) {
   return lang === 'en' ? s.toLowerCase() : s.replace(/\s+/g, '');
 }
 
+function awardPenAutoCorrect(targetItem, titleText, detailText) {
+  if (penGradedThisQuestion || !targetItem) return;
+  penGradedThisQuestion = true;
+  recordWordAttempt(targetItem, true);
+  AudioEngine.correct();
+  dictationScore.correct++;
+  document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
+
+  document.getElementById('pen-self-grade-box')?.classList.add('hidden');
+  document.getElementById('pen-self-grade-box')?.classList.remove('flex');
+  document.getElementById('pen-reveal-btn')?.classList.add('hidden');
+  updateAutoRevealPenUI();
+
+  const feedback = document.getElementById('dictation-feedback');
+  if (feedback) {
+    feedback.className = 'p-4 rounded-2xl text-center bg-emerald-50 text-emerald-900 border border-emerald-200';
+    feedback.innerHTML = `
+      <div class="text-base sm:text-lg font-extrabold text-emerald-700 mb-1">${escapeHtml(titleText)}</div>
+      <div class="text-3xl font-extrabold text-emerald-900 my-1">${escapeHtml(targetItem.word)}</div>
+      <div class="text-xs text-emerald-700 font-medium">${escapeHtml(detailText)} • คำอ่าน: [${escapeHtml(targetItem.pronunciation)}]</div>
+      <div class="mt-3 flex items-center justify-center gap-2">
+        <button type="button" onclick="nextDictationWord()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-sm">
+          ไปคำต่อไปเลย →
+        </button>
+      </div>
+    `;
+  }
+
+  clearTimeout(dictationAdvanceTimer);
+  dictationAdvanceTimer = setTimeout(() => {
+    if (activeTab === 'dictation' && dictationInputMode === 'pen' && currentDictationWord === targetItem) {
+      nextDictationWord();
+    }
+  }, 2200);
+}
+
+function retryPenQuestion() {
+  if (!currentDictationWord || penGradedThisQuestion) return;
+  ocrRunToken++;
+  cancelPenAutoReveal(false);
+  penAnswerRevealed = false;
+  clearTimeout(dictationAdvanceTimer);
+  CanvasManager.showGhostGuide = false;
+  CanvasManager.clear();
+  CanvasManager.redrawGuide();
+  updateGhostGuideBtnUI();
+
+  const feedback = document.getElementById('dictation-feedback');
+  if (feedback) {
+    feedback.classList.add('hidden');
+    feedback.className = 'hidden p-4 rounded-2xl text-center text-sm font-semibold transition';
+  }
+  document.getElementById('pen-reveal-btn')?.classList.remove('hidden');
+  document.getElementById('pen-self-grade-box')?.classList.add('hidden');
+  document.getElementById('pen-self-grade-box')?.classList.remove('flex');
+  updateAutoRevealPenUI();
+  AudioEngine.click();
+}
+
+function parseGeminiJson(rawText) {
+  const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (_) {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Invalid JSON from Gemini');
+  }
+}
+
+async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, ocrNote = '') {
+  const ocrResultEl = document.getElementById('pen-ocr-result');
+  const statusEl = document.getElementById('pen-auto-reveal-status');
+  const isStale = () => (
+    myToken !== ocrRunToken ||
+    penGradedThisQuestion ||
+    activeTab !== 'dictation' ||
+    dictationInputMode !== 'pen' ||
+    currentDictationWord !== targetItem
+  );
+
+  if (!geminiApiKey || geminiMode === 'off' || isStale()) return;
+
+  const targetWord = String(targetItem.word || '').trim();
+  const base64Data = String(dataUrl || '').split(',')[1];
+  if (!base64Data) return;
+
+  if (statusEl) statusEl.textContent = '✨ กำลังส่งภาพลายมือให้ Gemini AI ตรวจสำรอง...';
+  if (ocrResultEl) {
+    ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-800';
+    ocrResultEl.textContent = ocrNote
+      ? `${ocrNote} → ✨ กำลังให้ Gemini AI ช่วยตรวจสำรอง...`
+      : '✨ กำลังให้ Gemini AI ตรวจลายมือของคุณ...';
+  }
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
+  const prompt = [
+    `คุณคือคุณครู ป.1 ใจดี กำลังตรวจลายมือเขียนตามคำบอกของนักเรียน`,
+    `คำเฉลยที่ถูกต้องคือ "${targetWord}" (${lang === 'th' ? 'ภาษาไทย' : 'ภาษาอังกฤษ'}, ความหมาย: "${targetItem.meaning || ''}")`,
+    `จงอ่านลายมือในภาพแล้วตอบกลับเป็น JSON เท่านั้น ตามโครงสร้าง:`,
+    `{"recognized":"ข้อความที่อ่านได้จากลายมือ","isCorrect":true,"feedbackThai":"คำชมหรือคำแนะนำสั้นๆ 1 ประโยคสำหรับเด็ก ป.1"}`,
+    `กติกา: ภาษาอังกฤษไม่นับตัวพิมพ์เล็ก/ใหญ่ผิด ส่วนภาษาไทยตรวจพยัญชนะ สระ และวรรณยุกต์อย่างยุติธรรมเหมาะกับลายมือเด็ก ป.1`
+  ].join('\n');
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = setTimeout(() => { try { controller?.abort(); } catch (_) {} }, 15000);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': geminiApiKey
+      },
+      signal: controller ? controller.signal : undefined,
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType: 'image/png', data: base64Data } }
+          ]
+        }],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json'
+        }
+      })
+    });
+    clearTimeout(timeoutId);
+    if (isStale()) return;
+
+    if (!res.ok) {
+      let errHint = `HTTP ${res.status}`;
+      if (res.status === 400 || res.status === 401 || res.status === 403) errHint = 'API Key ไม่ถูกต้องหรือไม่มีสิทธิ์ใช้งาน';
+      else if (res.status === 429) errHint = 'โควตา API ชั่วคราวเต็ม (429)';
+      updateAutoRevealPenUI();
+      if (ocrResultEl) {
+        ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800';
+        ocrResultEl.textContent = `⚠️ Gemini AI สำรองขัดข้อง (${errHint}) • เทียบเฉลยแล้วกดให้คะแนนด้านล่างได้เลยครับ`;
+      }
+      return;
+    }
+
+    const json = await res.json();
+    if (isStale()) return;
+
+    const textPart = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const parsed = parseGeminiJson(textPart);
+    const recognized = String(parsed?.recognized || '').trim();
+    const feedbackThai = String(parsed?.feedbackThai || '').trim();
+    const isCorrect = parsed?.isCorrect === true;
+
+    if (isCorrect) {
+      const detail = feedbackThai
+        ? `AI อ่านได้: "${recognized || targetWord}" • ${feedbackThai}`
+        : `AI อ่านได้: "${recognized || targetWord}"`;
+      awardPenAutoCorrect(targetItem, '✨ ยอดเยี่ยม! Gemini AI ตรวจลายมือถูกต้อง (+1 คะแนน)', detail);
+    } else {
+      updateAutoRevealPenUI();
+      if (ocrResultEl) {
+        ocrResultEl.className = 'mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 flex flex-col gap-2';
+        ocrResultEl.innerHTML = `
+          <div>✨ <b>Gemini AI อ่านได้:</b> "${escapeHtml(recognized || '?')}"${feedbackThai ? ` — ${escapeHtml(feedbackThai)}` : ''}</div>
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            <button type="button" onclick="retryPenQuestion()" class="px-3 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-bold transition">
+              ✏️ ลบเขียนคำนี้ใหม่
+            </button>
+          </div>
+        `;
+      }
+    }
+  } catch (err) {
+    clearTimeout(timeoutId);
+    if (isStale()) return;
+    updateAutoRevealPenUI();
+    if (ocrResultEl) {
+      ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-white/80 border border-slate-200 text-xs font-medium text-slate-600';
+      const isAbort = err && err.name === 'AbortError';
+      ocrResultEl.textContent = isAbort
+        ? '⚠️ Gemini AI ใช้เวลานานเกินกำหนด • กดให้คะแนนด้านล่างได้เลยครับ'
+        : '⚠️ เชื่อมต่อ Gemini AI ไม่ได้ (อาจออฟไลน์อยู่) • กดให้คะแนนด้านล่างได้เลยครับ';
+    }
+  }
+}
+
 async function runPenOcrCheck(targetItem, lang) {
   const hasInk = CanvasManager.strokes.some(s => !s.isEraser && s.points && s.points.length > 0);
   const ocrResultEl = document.getElementById('pen-ocr-result');
@@ -872,6 +1069,12 @@ async function runPenOcrCheck(targetItem, lang) {
   }
 
   const myToken = ++ocrRunToken;
+  const hasBackup = Boolean(geminiApiKey && geminiMode !== 'off');
+  if (hasBackup && geminiMode === 'always') {
+    await callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken);
+    return;
+  }
+
   const langCode = lang === 'en' ? 'eng' : 'tha';
   const targetWord = String(targetItem.word || '').trim();
 
@@ -935,38 +1138,10 @@ async function runPenOcrCheck(targetItem, lang) {
     );
 
     if (isExactMatch) {
-      penGradedThisQuestion = true;
-      recordWordAttempt(targetItem, true);
-      AudioEngine.correct();
-      dictationScore.correct++;
-      document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
-
-      document.getElementById('pen-self-grade-box')?.classList.add('hidden');
-      document.getElementById('pen-self-grade-box')?.classList.remove('flex');
-      document.getElementById('pen-reveal-btn')?.classList.add('hidden');
-      updateAutoRevealPenUI();
-
-      const feedback = document.getElementById('dictation-feedback');
-      if (feedback) {
-        feedback.className = 'p-4 rounded-2xl text-center bg-emerald-50 text-emerald-900 border border-emerald-200';
-        feedback.innerHTML = `
-          <div class="text-base sm:text-lg font-extrabold text-emerald-700 mb-1">🎉 ยอดเยี่ยม! OCR อ่านลายมือได้ตรงคำตอบ (+1 คะแนน)</div>
-          <div class="text-3xl font-extrabold text-emerald-900 my-1">${escapeHtml(targetItem.word)}</div>
-          <div class="text-xs text-emerald-700 font-medium">ระบบอ่านได้: "${escapeHtml(rawText)}" • คำอ่าน: [${escapeHtml(targetItem.pronunciation)}]</div>
-          <div class="mt-3 flex items-center justify-center gap-2">
-            <button type="button" onclick="nextDictationWord()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-sm">
-              ไปคำต่อไปเลย →
-            </button>
-          </div>
-        `;
-      }
-
-      clearTimeout(dictationAdvanceTimer);
-      dictationAdvanceTimer = setTimeout(() => {
-        if (activeTab === 'dictation' && dictationInputMode === 'pen' && currentDictationWord === targetItem) {
-          nextDictationWord();
-        }
-      }, 2000);
+      awardPenAutoCorrect(targetItem, '🎉 ยอดเยี่ยม! OCR อ่านลายมือได้ตรงคำตอบ (+1 คะแนน)', `ระบบอ่านได้: "${rawText}"`);
+    } else if (hasBackup) {
+      const note = rawText ? `🔍 OCR อ่านได้ว่า "${rawText}"` : '🔍 OCR ยังอ่านลายมือไม่ชัด';
+      await callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, note);
     } else {
       updateAutoRevealPenUI();
       if (ocrResultEl) {
@@ -978,6 +1153,10 @@ async function runPenOcrCheck(targetItem, lang) {
     }
   } catch (_) {
     if (myToken !== ocrRunToken || penGradedThisQuestion) return;
+    if (hasBackup) {
+      await callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, '⚠️ OCR ไม่พร้อมใช้งาน');
+      return;
+    }
     updateAutoRevealPenUI();
     if (ocrResultEl) {
       ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-white/80 border border-slate-200 text-xs font-medium text-slate-600';
@@ -1491,7 +1670,144 @@ function updateSettingsSummary() {
   if (repeatSpeak) extras.push('อ่านซ้ำ 2 รอบ');
   if (speakMeaning) extras.push('อ่านคำแปลไทย');
   const extraText = extras.length > 0 ? ` • ${extras.join(' + ')}` : '';
-  el.textContent = `${fontLabels[currentFont] || 'Sarabun'} • ${voiceLabel} • ${speechRate}x${extraText}`;
+  const aiSuffix = geminiApiKey && geminiMode !== 'off' ? ' • 🤖 Gemini สำรอง' : '';
+  el.textContent = `${fontLabels[currentFont] || 'Sarabun'} • ${voiceLabel} • ${speechRate}x${extraText}${aiSuffix}`;
+}
+
+function showGeminiStatusMsg(text, tone = 'slate') {
+  const el = document.getElementById('gemini-status-text');
+  if (!el) return;
+  el.classList.remove('hidden', 'bg-emerald-50', 'text-emerald-700', 'bg-rose-50', 'text-rose-700', 'bg-amber-50', 'text-amber-800', 'bg-slate-100', 'text-slate-600');
+  if (tone === 'emerald') el.classList.add('bg-emerald-50', 'text-emerald-700');
+  else if (tone === 'rose') el.classList.add('bg-rose-50', 'text-rose-700');
+  else if (tone === 'amber') el.classList.add('bg-amber-50', 'text-amber-800');
+  else el.classList.add('bg-slate-100', 'text-slate-600');
+  el.textContent = text;
+}
+
+function updateGeminiUI() {
+  const badge = document.getElementById('gemini-backup-badge');
+  const clearBtn = document.getElementById('gemini-clear-btn');
+  const keyInput = document.getElementById('gemini-api-key-input');
+  const modelSel = document.getElementById('gemini-model-select');
+  const modeSel = document.getElementById('gemini-mode-select');
+
+  if (modelSel) modelSel.value = geminiModel;
+  if (modeSel) modeSel.value = geminiMode;
+  if (keyInput) keyInput.value = geminiApiKey ? '••••••••••••••••••••' : '';
+
+  if (badge) {
+    badge.classList.remove('bg-emerald-100', 'text-emerald-800', 'bg-slate-100', 'text-slate-600', 'bg-amber-100', 'text-amber-800');
+    if (!geminiApiKey) {
+      badge.classList.add('bg-slate-100', 'text-slate-600');
+      badge.textContent = 'ยังไม่ตั้งค่า';
+    } else if (geminiMode === 'off') {
+      badge.classList.add('bg-amber-100', 'text-amber-800');
+      badge.textContent = 'พักใช้งานชั่วคราว';
+    } else if (geminiMode === 'always') {
+      badge.classList.add('bg-emerald-100', 'text-emerald-800');
+      badge.textContent = 'พร้อมใช้ (AI ก่อนทุกข้อ)';
+    } else {
+      badge.classList.add('bg-emerald-100', 'text-emerald-800');
+      badge.textContent = 'พร้อมใช้ (สำรองอัตโนมัติ)';
+    }
+  }
+  if (clearBtn) {
+    clearBtn.classList.toggle('hidden', !geminiApiKey);
+  }
+  updateAutoRevealPenUI();
+  updateSettingsSummary();
+}
+
+function saveGeminiPreferences() {
+  const modelSel = document.getElementById('gemini-model-select');
+  const modeSel = document.getElementById('gemini-mode-select');
+  if (modelSel) geminiModel = modelSel.value || 'gemini-2.5-flash';
+  if (modeSel) geminiMode = modeSel.value || 'fallback';
+  try {
+    localStorage.setItem('smartvocab_gemini_model', geminiModel);
+    localStorage.setItem('smartvocab_gemini_mode', geminiMode);
+  } catch (_) {}
+  updateGeminiUI();
+  AudioEngine.click();
+}
+
+function saveGeminiApiKey() {
+  const input = document.getElementById('gemini-api-key-input');
+  const raw = (input?.value || '').trim();
+  if (!raw || raw.startsWith('••')) {
+    if (!geminiApiKey) {
+      showGeminiStatusMsg('กรุณาวาง Gemini API Key ก่อนกดบันทึกครับ', 'amber');
+    } else {
+      saveGeminiPreferences();
+      showGeminiStatusMsg('อัปเดตการตั้งค่า Gemini เรียบร้อยแล้ว', 'emerald');
+    }
+    return;
+  }
+  geminiApiKey = raw;
+  saveGeminiPreferences();
+  try {
+    localStorage.setItem('smartvocab_gemini_api_key', geminiApiKey);
+  } catch (_) {}
+  updateGeminiUI();
+  showGeminiStatusMsg('✅ บันทึก API Key ลงในเครื่องนี้เรียบร้อยแล้ว', 'emerald');
+}
+
+function clearGeminiApiKey() {
+  geminiApiKey = '';
+  try { localStorage.removeItem('smartvocab_gemini_api_key'); } catch (_) {}
+  updateGeminiUI();
+  showGeminiStatusMsg('ลบ API Key ออกจากเครื่องเรียบร้อยแล้ว', 'slate');
+  AudioEngine.click();
+}
+
+async function testGeminiApiKey() {
+  const input = document.getElementById('gemini-api-key-input');
+  const raw = (input?.value || '').trim();
+  const keyToTest = (raw && !raw.startsWith('••')) ? raw : geminiApiKey;
+  if (!keyToTest) {
+    showGeminiStatusMsg('กรุณาวาง Gemini API Key ก่อนทดสอบครับ', 'amber');
+    return;
+  }
+
+  const modelSel = document.getElementById('gemini-model-select');
+  const testModel = modelSel?.value || geminiModel || 'gemini-2.5-flash';
+  showGeminiStatusMsg(`⏳ กำลังทดสอบเชื่อมต่อ ${testModel}...`, 'slate');
+
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(testModel)}:generateContent`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': keyToTest
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: 'Reply with OK' }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 16 }
+      })
+    });
+    if (res.ok) {
+      if (raw && !raw.startsWith('••')) {
+        geminiApiKey = raw;
+        geminiModel = testModel;
+        try {
+          localStorage.setItem('smartvocab_gemini_api_key', geminiApiKey);
+          localStorage.setItem('smartvocab_gemini_model', geminiModel);
+        } catch (_) {}
+        updateGeminiUI();
+      }
+      showGeminiStatusMsg(`✅ เชื่อมต่อ ${testModel} สำเร็จ! พร้อมใช้ตรวจลายมือสำรองแล้ว`, 'emerald');
+    } else if (res.status === 400 || res.status === 401 || res.status === 403) {
+      showGeminiStatusMsg('❌ API Key ไม่ถูกต้องหรือถูกจำกัดสิทธิ์', 'rose');
+    } else if (res.status === 429) {
+      showGeminiStatusMsg('⏳ โควตาเต็มชั่วคราว (HTTP 429) กรุณารอสักครู่', 'amber');
+    } else {
+      showGeminiStatusMsg(`⚠️ เซิร์ฟเวอร์ตอบกลับ HTTP ${res.status}`, 'amber');
+    }
+  } catch (_) {
+    showGeminiStatusMsg('⚠️ เชื่อมต่อ Google Gemini API ไม่ได้ (ตรวจสอบอินเทอร์เน็ต)', 'amber');
+  }
 }
 
 function updateRepeatAndMeaningUI() {
@@ -1593,11 +1909,15 @@ window.addEventListener('DOMContentLoaded', () => {
     if (savedAutoReveal !== null) autoRevealPen = savedAutoReveal === '1';
     const savedAutoOcr = localStorage.getItem('smartvocab_auto_ocr_pen');
     if (savedAutoOcr !== null) autoOcrPen = savedAutoOcr === '1';
+    geminiApiKey = localStorage.getItem('smartvocab_gemini_api_key') || '';
+    geminiModel = localStorage.getItem('smartvocab_gemini_model') || 'gemini-2.5-flash';
+    geminiMode = localStorage.getItem('smartvocab_gemini_mode') || 'fallback';
   } catch (_) {
     applyFont('sarabun', false);
   }
   updateVoiceGenderUI();
   updateRepeatAndMeaningUI();
+  updateGeminiUI();
   updateAutoRevealPenUI();
   updateSettingsSummary();
 
