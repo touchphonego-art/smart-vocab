@@ -1,0 +1,99 @@
+name: Generate Neural TTS Audio
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-audio:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install edge-tts
+        run: pip install --no-cache-dir edge-tts
+
+      - name: Extract vocabulary JSON from data.js
+        run: |
+          node -e "const fs=require('fs'), vm=require('vm'); const ctx={}; vm.runInContext(fs.readFileSync('data.js','utf8').replace('const VOCAB_DATA','var VOCAB_DATA'), vm.createContext(ctx)); fs.writeFileSync('words.json', JSON.stringify(ctx.VOCAB_DATA));"
+
+      - name: Generate MP3 files with edge-tts
+        run: |
+          python3 - << 'EOF'
+          import asyncio, json, os
+          import edge_tts
+
+          VOICES = {
+              ('en', 'female'): 'en-US-JennyNeural',
+              ('en', 'male'): 'en-US-GuyNeural',
+              ('th', 'female'): 'th-TH-PremwadeeNeural',
+              ('th', 'male'): 'th-TH-NiwatNeural',
+          }
+
+          with open('words.json', 'r', encoding='utf-8') as f:
+              data = json.load(f)
+
+          tasks_spec = []
+          for cat in data['categories']:
+              cat_id = cat['id']
+              lang = cat['lang']
+              out_dir = os.path.join('audio', cat_id)
+              os.makedirs(out_dir, exist_ok=True)
+              for w in cat['words']:
+                  wid = w['id']
+                  text = str(w['word']).strip()
+                  for gender in ('female', 'male'):
+                      out_path = os.path.join(out_dir, f'{wid}_{gender}.mp3')
+                      voice = VOICES[(lang, gender)]
+                      tasks_spec.append((text, voice, out_path))
+
+          sem = asyncio.Semaphore(8)
+
+          async def gen_one(text, voice, out_path):
+              if os.path.exists(out_path) and os.path.getsize(out_path) > 100:
+                  return True
+              for attempt in range(4):
+                  try:
+                      async with sem:
+                          comm = edge_tts.Communicate(text, voice)
+                          await comm.save(out_path)
+                      if os.path.exists(out_path) and os.path.getsize(out_path) > 100:
+                          return True
+                  except Exception as e:
+                      if attempt == 3:
+                          print(f'FAILED {out_path} ({text}): {e}')
+                          return False
+                      await asyncio.sleep(1.5 * (attempt + 1))
+              return False
+
+          async def main():
+              results = await asyncio.gather(*(gen_one(t, v, p) for t, v, p in tasks_spec))
+              ok = sum(1 for r in results if r)
+              print(f'Generated {ok}/{len(tasks_spec)} audio files')
+              if ok < len(tasks_spec):
+                  raise SystemExit(1)
+
+          asyncio.run(main())
+          EOF
+          rm -f words.json
+          du -sh audio
+
+      - name: Commit and push generated audio
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add audio
+          if ! git diff --cached --quiet; then
+            git commit -m "Add pre-generated Neural TTS MP3 files (TH & EN female/male)"
+            git push
+          else
+            echo "No audio changes to commit."
+          fi
