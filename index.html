@@ -104,10 +104,12 @@
 
       <!-- Kid Quick Pills + Parent Settings Toggle -->
       <div class="flex items-center gap-1.5 sm:gap-2 ml-auto">
-        <button type="button" id="star-badge-btn" onclick="openStatsModal()" class="min-h-[38px] px-3 py-1.5 text-xs sm:text-sm font-bold rounded-2xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center gap-1.5 shadow-xs transition" title="ดูดาวสะสม สถิติ และถ้วยรางวัล">
+        <button type="button" id="star-badge-btn" onclick="openStatsModal()" class="min-h-[38px] px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-bold rounded-2xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center gap-1.5 shadow-xs transition shrink-0" title="ดูดาวสะสม เงินรางวัล (100 ดาว = 10 บาท) และถ้วยรางวัล">
           <span>⭐</span>
           <span id="total-stars-num">0</span>
           <span class="hidden sm:inline">ดาว</span>
+          <span class="h-3.5 w-px bg-amber-300"></span>
+          <span class="text-emerald-700 font-extrabold whitespace-nowrap">฿<span id="total-baht-num">0.00</span></span>
         </button>
 
         <button id="auto-speak-btn" onclick="toggleAutoSpeak()" class="min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-2xl border border-blue-200 bg-blue-50 text-blue-700 flex items-center gap-1.5 shadow-xs transition" title="เปิด/ปิดเสียงอ่านอัตโนมัติ">
@@ -853,26 +855,34 @@
   <!-- Hidden Print-Only Worksheet Container -->
   <div id="print-area" class="hidden"></div>
 
-  <!-- Stats & Trophies Modal -->
+  <!-- Stats, Baht Wallet, Fun Trophies & Anti-Cheat Modal -->
   <div id="stats-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl border border-slate-200 flex flex-col gap-4">
-      <div class="flex items-center justify-between">
-        <h3 class="text-lg font-bold text-slate-800 flex items-center gap-2">
-          <svg class="w-5 h-5 text-amber-600"><use href="#i-award"/></svg>
-          สถิติการฝึก &amp; ถ้วยรางวัลของหนู
-        </h3>
-        <button type="button" onclick="closeStatsModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition" aria-label="ปิด">
+    <div class="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-lg font-bold text-slate-800 flex items-center gap-2">
+            <svg class="w-5 h-5 text-amber-600"><use href="#i-award"/></svg>
+            คลังรางวัล &amp; ถ้วยเกียรติยศของหนู
+          </h3>
+          <p class="text-[11px] font-semibold text-slate-500">อัตราแลกเปลี่ยน: <span class="text-emerald-700 font-bold">100 ดาว = 10 บาท</span> (1 ดาว = ฿0.10)</p>
+        </div>
+        <button type="button" onclick="closeStatsModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition shrink-0" aria-label="ปิด">
           <svg class="w-4 h-4"><use href="#i-x"/></svg>
         </button>
       </div>
 
-      <div class="grid grid-cols-3 gap-2.5 text-center">
+      <!-- Stars, Baht Balance, Today Cap & Streak -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
         <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200">
           <div class="text-xl font-black text-amber-700" id="modal-total-stars">0</div>
-          <div class="text-[11px] font-semibold text-amber-800">⭐ ดาวสะสม</div>
+          <div class="text-[11px] font-semibold text-amber-800">⭐ ดาวแลกได้</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
+          <div class="text-xl font-black text-emerald-700" id="modal-total-baht">฿0.00</div>
+          <div class="text-[11px] font-semibold text-emerald-800">💰 เงินรางวัล</div>
         </div>
         <div class="p-3 rounded-2xl bg-blue-50 border border-blue-200">
-          <div class="text-xl font-black text-blue-700" id="modal-today-stars">0</div>
+          <div class="text-xl font-black text-blue-700"><span id="modal-today-stars">0</span><span class="text-xs font-semibold text-blue-500">/100</span></div>
           <div class="text-[11px] font-semibold text-blue-800">✨ ดาววันนี้</div>
         </div>
         <div class="p-3 rounded-2xl bg-rose-50 border border-rose-200">
@@ -881,14 +891,103 @@
         </div>
       </div>
 
+      <!-- Rank & Next Trophy Progress Bar -->
+      <div class="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50/90 via-orange-50/70 to-yellow-50/80 border border-amber-200 flex flex-col gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="font-bold text-amber-900 flex items-center gap-1.5">
+            <span id="modal-rank-icon" class="text-base">🌱</span>
+            <span>ระดับ: <span id="modal-rank-title">นักเรียนรู้มือใหม่</span></span>
+          </span>
+          <span id="modal-next-trophy-text" class="text-[11px] font-bold text-amber-700">อีก 5 ดาว รับถ้วยแรก!</span>
+        </div>
+        <div class="w-full h-2.5 bg-white/80 rounded-full overflow-hidden border border-amber-200/70">
+          <div id="modal-trophy-progress-bar" class="h-full bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800/90 font-medium">
+          <span>สะสมรวมทั้งหมด: <b id="modal-lifetime-stars">0</b> ดาว</span>
+          <span>แลกเงินไปแล้ว: <b id="modal-redeemed-baht">฿0.00</b></span>
+        </div>
+      </div>
+
+      <!-- 8 Fun Trophies -->
       <div class="flex flex-col gap-2">
-        <div class="text-xs font-bold text-slate-600 uppercase tracking-wider">ถ้วยรางวัลความพยายาม</div>
-        <div id="trophies-grid" class="grid grid-cols-2 gap-2 text-xs"></div>
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-slate-600 uppercase tracking-wider">🏆 ถ้วยรางวัลความพยายาม</span>
+          <span id="modal-trophy-count-badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">0 / 8 ถ้วย</span>
+        </div>
+        <div id="trophies-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"></div>
+      </div>
+
+      <!-- 4 Special Fun Mission Badges -->
+      <div class="flex flex-col gap-2">
+        <div class="text-xs font-bold text-slate-600 uppercase tracking-wider">🎖️ เหรียญตราภารกิจพิเศษ</div>
+        <div id="special-badges-grid" class="grid grid-cols-2 gap-2 text-xs"></div>
+      </div>
+
+      <!-- Parent Redeem & Anti-Cheat Integrity Box -->
+      <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col gap-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span id="anti-cheat-status-badge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
+            🛡️ ระบบป้องกันโกง: ปกติ
+          </span>
+          <button type="button" id="parent-lock-toggle-btn" onclick="toggleParentLockFromModal()" class="px-3 py-1 rounded-xl text-xs font-bold border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 transition">
+            🔓 ปลดล็อกผู้ปกครอง
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="redeem-10baht-btn" onclick="redeemStarsForBaht(100)" class="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-bold text-xs transition shadow-xs">
+            🎁 แลกเงิน ฿10 (-100 ดาว)
+          </button>
+          <button type="button" id="redeem-all-btn" onclick="redeemAllAvailableBaht()" class="py-2 px-3 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-200 disabled:opacity-45 disabled:cursor-not-allowed text-emerald-700 font-bold text-xs transition">
+            แลกยอดทั้งหมด
+          </button>
+          <button type="button" onclick="promptSetParentPin()" class="py-2 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold text-xs transition">
+            🔑 ตั้ง PIN ผู้ปกครอง
+          </button>
+        </div>
+
+        <div class="text-[11px] text-slate-500 leading-relaxed">
+          • ป้องกันโกง: จำกัด <b>100 ดาว/วัน</b> (฿10/วัน), คำเดิมได้ดาวไม่ซ้ำต่อโหมดในวันเดียว, ห้ามทาบเฉลยเพื่อเอาดาว, บัตรคำ/คำสร้างเองไม่คิดเป็นเงิน และตรวจลายเซ็นกันแก้คะแนน
+        </div>
+
+        <div id="reward-audit-log" class="max-h-28 overflow-y-auto bg-white rounded-xl border border-slate-200 p-2 text-[11px] text-slate-600 divide-y divide-slate-100"></div>
       </div>
 
       <button type="button" onclick="closeStatsModal()" class="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition">
         ปิดหน้าต่าง
       </button>
+    </div>
+  </div>
+
+  <!-- Parent Verification / PIN Unlock Modal -->
+  <div id="parent-lock-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-sm w-full p-5 shadow-xl border border-slate-200 flex flex-col gap-3.5">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-800 flex items-center gap-1.5">
+          🔐 <span id="parent-lock-title">ยืนยันสิทธิ์ผู้ปกครอง</span>
+        </h3>
+        <button type="button" onclick="closeParentLockModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition" aria-label="ปิด">
+          <svg class="w-4 h-4"><use href="#i-x"/></svg>
+        </button>
+      </div>
+
+      <p id="parent-lock-desc" class="text-xs text-slate-600"></p>
+
+      <form onsubmit="submitParentLock(event)" class="flex flex-col gap-2.5">
+        <input type="text" id="parent-lock-input" inputmode="numeric" autocomplete="off"
+               placeholder="พิมพ์คำตอบที่นี่..."
+               class="w-full px-3.5 py-2.5 text-center text-base font-bold rounded-xl border border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
+        <div id="parent-lock-error" class="hidden text-xs font-semibold text-rose-600 text-center"></div>
+        <div class="flex gap-2">
+          <button type="button" onclick="closeParentLockModal()" class="flex-1 py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">
+            ยกเลิก
+          </button>
+          <button type="submit" class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition shadow-sm">
+            ยืนยันปลดล็อก
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 

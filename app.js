@@ -54,26 +54,63 @@ function hasGeminiAccess() {
 let speakTimer = null;
 let weakOnlyMode = false;
 
-// Progress Tracking & Daily Stars (localStorage)
+// Progress Tracking, Thai Baht Wallet (100 ดาว = 10 บาท) & Anti-Cheat Integrity
+const STAR_TO_BAHT_RATE = 0.1; // 100 stars = 10 Baht
+const DAILY_STAR_CAP = 100;
+const MIN_SOLVE_MS = 800;
 const PROGRESS_STORAGE_KEY = 'smartvocab_progress_v1';
+const PROGRESS_BACKUP_KEY = 'smartvocab_progress_backup_v1';
 const CUSTOM_VOCAB_STORAGE_KEY = 'smartvocab_custom_categories_v1';
+const PARENT_UNLOCK_DURATION_MS = 15 * 60 * 1000;
 let customCategories = [];
+let tamperDetected = false;
+let parentUnlockedUntil = 0;
+let parentLockAction = null;
+let parentLockChallenge = null;
+let usedDictationGuideThisWord = false;
+let dictationLoadedAt = 0;
+let quizLoadedAt = 0;
+let quizAnsweredThisQuestion = false;
+let connectLoadedAt = 0;
+let pictureLoadedAt = 0;
+
 let userProgress = {
   mastered: {},
   wrongCounts: {},
+  earnedToday: { date: '', byWord: {} },
   stats: {
     totalStars: 0,
+    lifetimeStars: 0,
+    redeemedStars: 0,
     starsToday: 0,
     lastActiveDate: '',
-    streakDays: 0
-  }
+    highestDateSeen: '',
+    streakDays: 0,
+    ocrPasses: 0,
+    bestCombo: 0,
+    currentCombo: 0
+  },
+  rewardLog: [],
+  parentPinHash: '',
+  integritySig: ''
 };
 
 const TROPHY_MILESTONES = [
-  { stars: 10, icon: '🥉', title: 'นักเรียนขยัน', desc: 'สะสมครบ 10 ดาว' },
-  { stars: 30, icon: '🥈', title: 'นักอ่านตัวน้อย', desc: 'สะสมครบ 30 ดาว' },
-  { stars: 50, icon: '🏆', title: 'เก่งมาก ป.1', desc: 'สะสมครบ 50 ดาว' },
-  { stars: 100, icon: '👑', title: 'แชมป์คำศัพท์', desc: 'สะสมครบ 100 ดาว' }
+  { stars: 5, icon: '🌱', title: 'เมล็ดพันธุ์ขยัน', desc: 'สะสม 5 ดาว (฿0.50)', color: 'from-emerald-50 to-teal-50 border-emerald-300 text-emerald-900', praise: 'เริ่มต้นได้เยี่ยมเลย!' },
+  { stars: 15, icon: '🐣', title: 'ลูกเจี๊ยบคนเก่ง', desc: 'สะสม 15 ดาว (฿1.50)', color: 'from-yellow-50 to-amber-50 border-amber-300 text-amber-900', praise: 'เริ่มอ่านเขียนคล่องแล้ว!' },
+  { stars: 30, icon: '🥉', title: 'นักสืบคำศัพท์', desc: 'สะสม 30 ดาว (฿3.00)', color: 'from-orange-50 to-amber-50 border-orange-300 text-orange-900', praise: 'เหรียญทองแดงวิบวับ!' },
+  { stars: 60, icon: '🥈', title: 'จอมเขียน ป.1', desc: 'สะสม 60 ดาว (฿6.00)', color: 'from-slate-50 to-blue-50 border-blue-300 text-blue-900', praise: 'ลายมือสวยระดับเหรียญเงิน!' },
+  { stars: 100, icon: '🏆', title: 'แชมป์ 10 บาท!', desc: 'สะสม 100 ดาว (฿10.00)', color: 'from-amber-100 to-yellow-50 border-amber-400 text-amber-900', praise: 'ครบ 100 ดาว แลก 10 บาทได้แล้ว!' },
+  { stars: 200, icon: '🚀', title: 'นักบินอวกาศสมองไว', desc: 'สะสม 200 ดาว (฿20.00)', color: 'from-indigo-50 to-purple-50 border-indigo-300 text-indigo-900', praise: 'พุ่งทะยานเก่งเกินต้าน!' },
+  { stars: 350, icon: '🦄', title: 'ยูนิคอร์นอัจฉริยะ', desc: 'สะสม 350 ดาว (฿35.00)', color: 'from-pink-50 to-purple-50 border-pink-300 text-pink-900', praise: 'ระดับมหัศจรรย์ ป.1!' },
+  { stars: 500, icon: '👑', title: 'ราชา/ราชินีคำศัพท์', desc: 'สะสม 500 ดาว (฿50.00)', color: 'from-amber-100 to-rose-100 border-amber-400 text-rose-900', praise: 'ตำนานความขยันตัวจริง!' }
+];
+
+const SPECIAL_BADGES = [
+  { id: 'combo5', icon: '🎯', title: 'คอมโบ 5 ข้อติด', desc: 'ตอบถูกต่อเนื่อง 5 ข้อ', check: (p) => (p.stats.bestCombo || 0) >= 5 },
+  { id: 'streak3', icon: '🔥', title: 'ไฟลุก 3 วันติด', desc: 'ฝึกต่อเนื่อง 3 วันขึ้นไป', check: (p) => (p.stats.streakDays || 0) >= 3 },
+  { id: 'ocr5', icon: '✍️', title: 'มือทองเขียนสวย', desc: 'เขียนผ่าน OCR/AI 5 คำ', check: (p) => (p.stats.ocrPasses || 0) >= 5 },
+  { id: 'vocab25', icon: '📚', title: 'คลังสมอง 25 คำ', desc: 'จำศัพท์ได้ 25 คำขึ้นไป', check: (p) => Object.keys(p.mastered || {}).length >= 25 }
 ];
 
 let cardIndex = 0;
@@ -662,6 +699,9 @@ function updateGhostGuideBtnUI() {
 
 function toggleGhostGuide() {
   CanvasManager.showGhostGuide = !CanvasManager.showGhostGuide;
+  if (CanvasManager.showGhostGuide && !penAnswerRevealed) {
+    usedDictationGuideThisWord = true;
+  }
   updateGhostGuideBtnUI();
   CanvasManager.redrawGuide();
   AudioEngine.click();
@@ -880,10 +920,15 @@ function normalizeOcrText(str, lang) {
   return lang === 'en' ? s.toLowerCase() : s.replace(/\s+/g, '');
 }
 
-function awardPenAutoCorrect(targetItem, titleText, detailText) {
+function awardPenAutoCorrect(targetItem, titleText, detailText, mode = 'dictation_ocr') {
   if (penGradedThisQuestion || !targetItem) return;
   penGradedThisQuestion = true;
-  recordWordAttempt(targetItem, true);
+  const elapsedMs = Date.now() - (dictationLoadedAt || Date.now());
+  const attempt = recordWordAttempt(targetItem, true, {
+    mode,
+    usedGuide: usedDictationGuideThisWord,
+    elapsedMs
+  });
   AudioEngine.correct();
   dictationScore.correct++;
   document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
@@ -893,13 +938,20 @@ function awardPenAutoCorrect(targetItem, titleText, detailText) {
   document.getElementById('pen-reveal-btn')?.classList.add('hidden');
   updateAutoRevealPenUI();
 
+  const rewardNotice = attempt.awarded
+    ? '⭐ +1 ดาว (+฿0.10)'
+    : `ฝึกซ้อมสำเร็จ (${getNoStarReasonThai(attempt.reason)})`;
+  const cleanTitle = attempt.awarded
+    ? titleText
+    : titleText.replace('(+1 คะแนน)', '').trim();
+
   const feedback = document.getElementById('dictation-feedback');
   if (feedback) {
     feedback.className = 'p-4 rounded-2xl text-center bg-emerald-50 text-emerald-900 border border-emerald-200';
     feedback.innerHTML = `
-      <div class="text-base sm:text-lg font-extrabold text-emerald-700 mb-1">${escapeHtml(titleText)}</div>
+      <div class="text-base sm:text-lg font-extrabold text-emerald-700 mb-1">${escapeHtml(cleanTitle)}</div>
       <div class="text-3xl font-extrabold text-emerald-900 my-1">${escapeHtml(targetItem.word)}</div>
-      <div class="text-xs text-emerald-700 font-medium">${escapeHtml(detailText)} • คำอ่าน: [${escapeHtml(targetItem.pronunciation)}]</div>
+      <div class="text-xs text-emerald-700 font-medium">${escapeHtml(detailText)} • คำอ่าน: [${escapeHtml(targetItem.pronunciation)}] • <span class="font-bold">${escapeHtml(rewardNotice)}</span></div>
       <div class="mt-3 flex items-center justify-center gap-2">
         <button type="button" onclick="nextDictationWord()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-sm">
           ไปคำต่อไปเลย →
@@ -921,6 +973,8 @@ function retryPenQuestion() {
   ocrRunToken++;
   cancelPenAutoReveal(false);
   penAnswerRevealed = false;
+  usedDictationGuideThisWord = false;
+  dictationLoadedAt = Date.now();
   clearTimeout(dictationAdvanceTimer);
   CanvasManager.showGhostGuide = false;
   CanvasManager.clear();
@@ -1082,7 +1136,7 @@ async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, oc
       const detail = feedbackThai
         ? `AI อ่านได้: "${recognized || targetWord}" • ${feedbackThai}`
         : `AI อ่านได้: "${recognized || targetWord}"`;
-      awardPenAutoCorrect(targetItem, '✨ ยอดเยี่ยม! Gemini AI ตรวจลายมือถูกต้อง (+1 คะแนน)', detail);
+      awardPenAutoCorrect(targetItem, '✨ ยอดเยี่ยม! Gemini AI ตรวจลายมือถูกต้อง (+1 คะแนน)', detail, 'dictation_ai');
     } else {
       updateAutoRevealPenUI();
       if (ocrResultEl) {
@@ -1197,7 +1251,7 @@ async function runPenOcrCheck(targetItem, lang) {
     );
 
     if (isExactMatch) {
-      awardPenAutoCorrect(targetItem, '🎉 ยอดเยี่ยม! OCR อ่านลายมือได้ตรงคำตอบ (+1 คะแนน)', `ระบบอ่านได้: "${rawText}"`);
+      awardPenAutoCorrect(targetItem, '🎉 ยอดเยี่ยม! OCR อ่านลายมือได้ตรงคำตอบ (+1 คะแนน)', `ระบบอ่านได้: "${rawText}"`, 'dictation_ocr');
     } else if (hasBackup) {
       const note = rawText ? `🔍 OCR อ่านได้ว่า "${rawText}"` : '🔍 OCR ยังอ่านลายมือไม่ชัด';
       await callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, note);
@@ -2096,40 +2150,184 @@ function getWordKey(item, catId = currentCategory?.id) {
   return `${catId || 'default'}:${item.id}`;
 }
 
+function formatBaht(stars) {
+  return (Math.max(0, Number(stars) || 0) * STAR_TO_BAHT_RATE).toFixed(2);
+}
+
+function mixerHash(str, seed) {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+function computeProgressSignature(progressObj) {
+  const s = progressObj.stats || {};
+  const payload = JSON.stringify({
+    t: Number(s.totalStars) || 0,
+    l: Number(s.lifetimeStars) || 0,
+    r: Number(s.redeemedStars) || 0,
+    d: Number(s.starsToday) || 0,
+    la: s.lastActiveDate || '',
+    hd: s.highestDateSeen || '',
+    st: Number(s.streakDays) || 0,
+    oc: Number(s.ocrPasses) || 0,
+    bc: Number(s.bestCombo) || 0,
+    p: progressObj.parentPinHash || '',
+    e: progressObj.earnedToday || { date: '', byWord: {} }
+  });
+  return `sv1_${mixerHash(payload, 0x811c9dc5)}_${mixerHash('smartvocab-guard:' + payload, 0x9e3779b1)}`;
+}
+
+function hashPinStr(pin) {
+  return `pin_${mixerHash('sv-pin:' + String(pin || ''), 0x45d9f3b)}`;
+}
+
+function getDefaultProgress() {
+  return {
+    mastered: {},
+    wrongCounts: {},
+    earnedToday: { date: '', byWord: {} },
+    stats: {
+      totalStars: 0,
+      lifetimeStars: 0,
+      redeemedStars: 0,
+      starsToday: 0,
+      lastActiveDate: '',
+      highestDateSeen: '',
+      streakDays: 0,
+      ocrPasses: 0,
+      bestCombo: 0,
+      currentCombo: 0
+    },
+    rewardLog: [],
+    parentPinHash: '',
+    integritySig: ''
+  };
+}
+
+function hydrateVerifiedProgress(parsed) {
+  const base = getDefaultProgress();
+  const ps = parsed.stats || {};
+  base.mastered = (parsed.mastered && typeof parsed.mastered === 'object') ? parsed.mastered : {};
+  base.wrongCounts = (parsed.wrongCounts && typeof parsed.wrongCounts === 'object') ? parsed.wrongCounts : {};
+  base.earnedToday = (parsed.earnedToday && typeof parsed.earnedToday === 'object')
+    ? { date: String(parsed.earnedToday.date || ''), byWord: (parsed.earnedToday.byWord && typeof parsed.earnedToday.byWord === 'object') ? parsed.earnedToday.byWord : {} }
+    : { date: '', byWord: {} };
+  base.stats = {
+    totalStars: Math.max(0, Math.floor(Number(ps.totalStars) || 0)),
+    lifetimeStars: Math.max(0, Math.floor(Number(ps.lifetimeStars) || Number(ps.totalStars) || 0)),
+    redeemedStars: Math.max(0, Math.floor(Number(ps.redeemedStars) || 0)),
+    starsToday: Math.max(0, Math.floor(Number(ps.starsToday) || 0)),
+    lastActiveDate: String(ps.lastActiveDate || ''),
+    highestDateSeen: String(ps.highestDateSeen || ps.lastActiveDate || ''),
+    streakDays: Math.max(0, Math.floor(Number(ps.streakDays) || 0)),
+    ocrPasses: Math.max(0, Math.floor(Number(ps.ocrPasses) || 0)),
+    bestCombo: Math.max(0, Math.floor(Number(ps.bestCombo) || 0)),
+    currentCombo: Math.max(0, Math.floor(Number(ps.currentCombo) || 0))
+  };
+  base.rewardLog = Array.isArray(parsed.rewardLog) ? parsed.rewardLog.slice(0, 25) : [];
+  base.parentPinHash = String(parsed.parentPinHash || '');
+  base.integritySig = String(parsed.integritySig || '');
+  return base;
+}
+
 function loadUserProgress() {
+  tamperDetected = false;
+  let loaded = null;
   try {
     const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
-        userProgress.mastered = parsed.mastered || {};
-        userProgress.wrongCounts = parsed.wrongCounts || {};
-        if (parsed.stats && typeof parsed.stats === 'object') {
-          userProgress.stats = {
-            totalStars: Number(parsed.stats.totalStars) || 0,
-            starsToday: Number(parsed.stats.starsToday) || 0,
-            lastActiveDate: parsed.stats.lastActiveDate || '',
-            streakDays: Number(parsed.stats.streakDays) || 0
-          };
+        const candidate = hydrateVerifiedProgress(parsed);
+        if (candidate.integritySig) {
+          if (candidate.integritySig === computeProgressSignature(candidate)) {
+            loaded = candidate;
+          } else {
+            tamperDetected = true;
+          }
+        } else if (candidate.stats.totalStars <= 200) {
+          // One-time clean migration from pre-v16 progress
+          loaded = candidate;
+        } else {
+          tamperDetected = true;
         }
       }
     }
   } catch (_) {}
 
+  if (!loaded && tamperDetected) {
+    try {
+      const backupRaw = localStorage.getItem(PROGRESS_BACKUP_KEY);
+      if (backupRaw) {
+        const bp = JSON.parse(backupRaw);
+        const bc = hydrateVerifiedProgress(bp);
+        if (bc.integritySig && bc.integritySig === computeProgressSignature(bc)) {
+          loaded = bc;
+        }
+      }
+    } catch (_) {}
+  }
+
+  userProgress = loaded || getDefaultProgress();
+
+  if (tamperDetected) {
+    userProgress.rewardLog.unshift({
+      ts: getTodayDateStr(),
+      badge: '🚨 ป้องกันโกง',
+      text: 'ตรวจพบการดัดแปลงข้อมูลคะแนนในเครื่อง ระบบกู้คืนยอดที่ถูกต้องแล้ว'
+    });
+    userProgress.rewardLog = userProgress.rewardLog.slice(0, 25);
+  }
+
   const today = getTodayDateStr();
+  if (userProgress.stats.highestDateSeen && today < userProgress.stats.highestDateSeen) {
+    // System clock rolled backwards: block farming by clamping today's stars
+    userProgress.stats.starsToday = DAILY_STAR_CAP;
+  } else {
+    userProgress.stats.highestDateSeen = today;
+  }
+
   if (userProgress.stats.lastActiveDate && userProgress.stats.lastActiveDate !== today) {
     userProgress.stats.starsToday = 0;
   }
+  if (userProgress.earnedToday.date !== today) {
+    userProgress.earnedToday = { date: today, byWord: {} };
+  }
+
+  saveUserProgress();
   updateStarBadgeUI();
 }
 
 function saveUserProgress() {
   try {
-    localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(userProgress));
+    userProgress.integritySig = computeProgressSignature(userProgress);
+    const serialized = JSON.stringify(userProgress);
+    localStorage.setItem(PROGRESS_STORAGE_KEY, serialized);
+    localStorage.setItem(PROGRESS_BACKUP_KEY, serialized);
   } catch (_) {}
 }
 
-function addStar(points = 1) {
+function getCurrentRank(lifetimeStars) {
+  let rank = { icon: '🌱', title: 'นักเรียนรู้มือใหม่', stars: 0 };
+  for (let i = 0; i < TROPHY_MILESTONES.length; i++) {
+    if (lifetimeStars >= TROPHY_MILESTONES[i].stars) rank = TROPHY_MILESTONES[i];
+  }
+  return rank;
+}
+
+function appendRewardLog(badge, text) {
+  userProgress.rewardLog = userProgress.rewardLog || [];
+  const d = new Date();
+  const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  userProgress.rewardLog.unshift({ ts: `${getTodayDateStr()} ${timeStr}`, badge, text });
+  userProgress.rewardLog = userProgress.rewardLog.slice(0, 25);
+}
+
+function addStar(points = 1, logInfo = null) {
   if (points <= 0) return;
   const stats = userProgress.stats;
   const today = getTodayDateStr();
@@ -2146,15 +2344,25 @@ function addStar(points = 1) {
     stats.starsToday = 0;
     stats.lastActiveDate = today;
   }
+  if (!stats.highestDateSeen || today > stats.highestDateSeen) {
+    stats.highestDateSeen = today;
+  }
 
-  const prevStars = stats.totalStars;
-  stats.totalStars += points;
-  stats.starsToday += points;
+  const prevLifetime = stats.lifetimeStars || 0;
+  stats.totalStars = (stats.totalStars || 0) + points;
+  stats.lifetimeStars = prevLifetime + points;
+  stats.starsToday = (stats.starsToday || 0) + points;
+
+  if (logInfo) {
+    appendRewardLog(logInfo.badge || '⭐ +1 ดาว', logInfo.text || 'ตอบถูกต้อง');
+  }
+
   updateStarBadgeUI();
 
-  const unlocked = TROPHY_MILESTONES.find(m => prevStars < m.stars && stats.totalStars >= m.stars);
+  const unlocked = TROPHY_MILESTONES.find(m => prevLifetime < m.stars && stats.lifetimeStars >= m.stars);
   if (unlocked) {
-    showStarToast(`${unlocked.icon} ยินดีด้วย! ปลดล็อก "${unlocked.title}" (${unlocked.desc})`);
+    AudioEngine.celebrate();
+    showStarToast(`${unlocked.icon} ปลดล็อกถ้วยใหม่ "${unlocked.title}"! (${unlocked.desc})`);
   }
 }
 
@@ -2163,35 +2371,281 @@ function showStarToast(msg) {
   if (!toast) return;
   toast.textContent = msg;
   toast.classList.remove('hidden');
-  setTimeout(() => toast.classList.add('hidden'), 3800);
+  clearTimeout(toast._hideTimer);
+  toast._hideTimer = setTimeout(() => toast.classList.add('hidden'), 4200);
 }
 
 function updateStarBadgeUI() {
+  const stars = userProgress.stats.totalStars || 0;
   const el = document.getElementById('total-stars-num');
-  if (el) el.textContent = userProgress.stats.totalStars || 0;
+  const bahtEl = document.getElementById('total-baht-num');
+  if (el) el.textContent = stars;
+  if (bahtEl) bahtEl.textContent = formatBaht(stars);
+}
+
+function isParentUnlocked() {
+  return Date.now() < parentUnlockedUntil;
+}
+
+function generateParentChallenge() {
+  const a = 6 + Math.floor(Math.random() * 4); // 6..9
+  const b = 6 + Math.floor(Math.random() * 4); // 6..9
+  return { question: `${a} × ${b} = ?`, answer: String(a * b) };
+}
+
+function openParentLockModal(mode, onSuccess) {
+  parentLockAction = { mode, onSuccess };
+  const modal = document.getElementById('parent-lock-modal');
+  const titleEl = document.getElementById('parent-lock-title');
+  const descEl = document.getElementById('parent-lock-desc');
+  const inputEl = document.getElementById('parent-lock-input');
+  const errEl = document.getElementById('parent-lock-error');
+  if (!modal || !inputEl) return;
+
+  errEl.classList.add('hidden');
+  inputEl.value = '';
+
+  if (mode === 'set_pin') {
+    titleEl.textContent = 'ตั้งรหัส PIN ผู้ปกครอง (4 หลัก)';
+    descEl.textContent = 'ตั้งรหัสตัวเลข 4 หลักสำหรับปลดล็อกแลกเงินรางวัลและรับรองคะแนน (เว้นว่างเพื่อใช้โจทย์คูณแทน)';
+    inputEl.type = 'password';
+    inputEl.placeholder = 'ใส่เลข 4 หลัก (เช่น 1234)';
+  } else if (userProgress.parentPinHash) {
+    titleEl.textContent = 'ใส่รหัส PIN ผู้ปกครอง';
+    descEl.textContent = 'กรอกรหัส PIN 4 หลักของผู้ปกครองเพื่อปลดล็อกโหมดผู้ปกครอง (15 นาที)';
+    inputEl.type = 'password';
+    inputEl.placeholder = 'รหัส PIN 4 หลัก';
+  } else {
+    parentLockChallenge = generateParentChallenge();
+    titleEl.textContent = 'ยืนยันสิทธิ์ผู้ปกครอง';
+    descEl.textContent = `ช่วยคิดเลขสำหรับผู้ใหญ่: ${parentLockChallenge.question} (ปลดล็อกได้นาน 15 นาที หรือตั้ง PIN ส่วนตัวภายหลังได้)`;
+    inputEl.type = 'text';
+    inputEl.placeholder = 'พิมพ์คำตอบตัวเลข...';
+  }
+
+  modal.classList.remove('hidden');
+  setTimeout(() => inputEl.focus(), 40);
+}
+
+function closeParentLockModal() {
+  document.getElementById('parent-lock-modal')?.classList.add('hidden');
+  parentLockAction = null;
+}
+
+function submitParentLock(e) {
+  if (e) e.preventDefault();
+  const inputEl = document.getElementById('parent-lock-input');
+  const errEl = document.getElementById('parent-lock-error');
+  const val = (inputEl?.value || '').trim();
+
+  if (parentLockAction?.mode === 'set_pin') {
+    if (!val) {
+      userProgress.parentPinHash = '';
+      saveUserProgress();
+      closeParentLockModal();
+      showStarToast('เปลี่ยนกลับไปใช้โจทย์คูณผู้ปกครองแล้ว');
+      openStatsModal();
+      return;
+    }
+    if (!/^\d{4}$/.test(val)) {
+      errEl.textContent = 'กรุณาใส่ตัวเลข 4 หลักพอดี (เช่น 2569)';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    userProgress.parentPinHash = hashPinStr(val);
+    parentUnlockedUntil = Date.now() + PARENT_UNLOCK_DURATION_MS;
+    saveUserProgress();
+    closeParentLockModal();
+    AudioEngine.correct();
+    showStarToast('🔑 ตั้งรหัส PIN ผู้ปกครองเรียบร้อยแล้ว');
+    openStatsModal();
+    return;
+  }
+
+  const ok = userProgress.parentPinHash
+    ? hashPinStr(val) === userProgress.parentPinHash
+    : (parentLockChallenge && val === parentLockChallenge.answer);
+
+  if (!ok) {
+    AudioEngine.wrong();
+    errEl.textContent = userProgress.parentPinHash ? 'รหัส PIN ไม่ถูกต้องครับ' : 'คำตอบยังไม่ถูกต้อง ลองใหม่อีกครั้งครับ';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  parentUnlockedUntil = Date.now() + PARENT_UNLOCK_DURATION_MS;
+  const cb = parentLockAction?.onSuccess;
+  closeParentLockModal();
+  AudioEngine.correct();
+  if (typeof cb === 'function') cb();
+}
+
+function requireParentUnlock(onSuccess) {
+  if (isParentUnlocked()) {
+    onSuccess();
+    return;
+  }
+  openParentLockModal('unlock', onSuccess);
+}
+
+function toggleParentLockFromModal() {
+  if (isParentUnlocked()) {
+    parentUnlockedUntil = 0;
+    AudioEngine.click();
+    openStatsModal();
+    showStarToast('🔒 ล็อกกลับเป็นโหมดเด็กเรียบร้อยแล้ว');
+  } else {
+    requireParentUnlock(() => {
+      openStatsModal();
+      showStarToast('🔓 ปลดล็อกโหมดผู้ปกครองแล้ว (15 นาที)');
+    });
+  }
+}
+
+function promptSetParentPin() {
+  requireParentUnlock(() => {
+    openParentLockModal('set_pin');
+  });
+}
+
+function redeemStarsForBaht(starsToRedeem) {
+  const avail = userProgress.stats.totalStars || 0;
+  if (avail < starsToRedeem || starsToRedeem <= 0) return;
+  requireParentUnlock(() => {
+    const curAvail = userProgress.stats.totalStars || 0;
+    if (curAvail < starsToRedeem) return;
+    userProgress.stats.totalStars = curAvail - starsToRedeem;
+    userProgress.stats.redeemedStars = (userProgress.stats.redeemedStars || 0) + starsToRedeem;
+    const bahtStr = formatBaht(starsToRedeem);
+    appendRewardLog('🎁 แลกเงินรางวัล', `ผู้ปกครองจ่าย ฿${bahtStr} (-${starsToRedeem} ดาว)`);
+    saveUserProgress();
+    updateStarBadgeUI();
+    AudioEngine.celebrate();
+    openStatsModal();
+    showStarToast(`🎁 แลกเงินรางวัล ฿${bahtStr} เรียบร้อย! (ถ้วยรางวัลทั้งหมดยังอยู่ครบ)`);
+  });
+}
+
+function redeemAllAvailableBaht() {
+  const avail = userProgress.stats.totalStars || 0;
+  if (avail <= 0) return;
+  redeemStarsForBaht(avail);
+}
+
+function celebrateTrophy(stars) {
+  const m = TROPHY_MILESTONES.find(t => t.stars === stars);
+  if (!m || (userProgress.stats.lifetimeStars || 0) < m.stars) return;
+  AudioEngine.celebrate();
+  showStarToast(`${m.icon} ${m.title}: ${m.praise}`);
 }
 
 function openStatsModal() {
   const today = getTodayDateStr();
   const s = userProgress.stats;
-  document.getElementById('modal-total-stars').textContent = s.totalStars || 0;
-  document.getElementById('modal-today-stars').textContent = s.lastActiveDate === today ? (s.starsToday || 0) : 0;
+  const totalStars = s.totalStars || 0;
+  const lifetime = Math.max(totalStars, s.lifetimeStars || 0);
+  const todayStars = s.lastActiveDate === today ? (s.starsToday || 0) : 0;
+
+  document.getElementById('modal-total-stars').textContent = totalStars;
+  document.getElementById('modal-total-baht').textContent = `฿${formatBaht(totalStars)}`;
+  document.getElementById('modal-today-stars').textContent = todayStars;
   document.getElementById('modal-streak-days').textContent = s.streakDays || 0;
+  document.getElementById('modal-lifetime-stars').textContent = lifetime;
+  document.getElementById('modal-redeemed-baht').textContent = `฿${formatBaht(s.redeemedStars || 0)}`;
+
+  // Rank & Progress toward next trophy
+  const rank = getCurrentRank(lifetime);
+  document.getElementById('modal-rank-icon').textContent = rank.icon;
+  document.getElementById('modal-rank-title').textContent = rank.title;
+  const nextTrophy = TROPHY_MILESTONES.find(m => lifetime < m.stars);
+  const prevTarget = rank.stars || 0;
+  const barEl = document.getElementById('modal-trophy-progress-bar');
+  const nextTextEl = document.getElementById('modal-next-trophy-text');
+  if (nextTrophy) {
+    const span = Math.max(1, nextTrophy.stars - prevTarget);
+    const pct = Math.min(100, Math.max(4, Math.round(((lifetime - prevTarget) / span) * 100)));
+    if (barEl) barEl.style.width = `${pct}%`;
+    if (nextTextEl) nextTextEl.textContent = `อีก ${nextTrophy.stars - lifetime} ดาว จะได้ ${nextTrophy.icon} ${nextTrophy.title}!`;
+  } else {
+    if (barEl) barEl.style.width = '100%';
+    if (nextTextEl) nextTextEl.textContent = '👑 สุดยอด! ปลดล็อกครบทุกถ้วยรางวัลแล้ว!';
+  }
+
+  const earnedCount = TROPHY_MILESTONES.filter(m => lifetime >= m.stars).length;
+  const countBadge = document.getElementById('modal-trophy-count-badge');
+  if (countBadge) countBadge.textContent = `${earnedCount} / ${TROPHY_MILESTONES.length} ถ้วย`;
 
   const grid = document.getElementById('trophies-grid');
   if (grid) {
     grid.innerHTML = TROPHY_MILESTONES.map(m => {
-      const earned = (s.totalStars || 0) >= m.stars;
+      const earned = lifetime >= m.stars;
       return `
-        <div class="p-3 rounded-2xl border ${earned ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-400 opacity-60'} flex items-center gap-2.5">
-          <span class="text-2xl">${m.icon}</span>
-          <div>
-            <div class="font-bold">${escapeHtml(m.title)}</div>
-            <div class="text-[11px]">${escapeHtml(m.desc)}</div>
+        <button type="button" onclick="celebrateTrophy(${m.stars})" class="text-left p-3 rounded-2xl border bg-gradient-to-r ${earned ? `${m.color} shadow-xs hover:shadow-md cursor-pointer` : 'from-slate-50 to-slate-50 border-slate-200 text-slate-400 opacity-60 cursor-default'} flex items-center gap-2.5 transition">
+          <span class="text-2xl shrink-0">${earned ? m.icon : '🔒'}</span>
+          <div class="min-w-0 flex-1">
+            <div class="font-bold truncate">${escapeHtml(m.title)}</div>
+            <div class="text-[11px] truncate">${escapeHtml(m.desc)}</div>
+          </div>
+          ${earned ? '<span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-white/80 text-emerald-700 shrink-0">✓ ได้แล้ว</span>' : ''}
+        </button>
+      `;
+    }).join('');
+  }
+
+  const badgeGrid = document.getElementById('special-badges-grid');
+  if (badgeGrid) {
+    badgeGrid.innerHTML = SPECIAL_BADGES.map(b => {
+      const ok = b.check(userProgress);
+      return `
+        <div class="p-2.5 rounded-2xl border ${ok ? 'bg-indigo-50 border-indigo-200 text-indigo-900' : 'bg-slate-50 border-slate-200 text-slate-400 opacity-60'} flex items-center gap-2">
+          <span class="text-xl shrink-0">${ok ? b.icon : '⬜'}</span>
+          <div class="min-w-0">
+            <div class="font-bold truncate">${escapeHtml(b.title)}</div>
+            <div class="text-[10px] truncate">${escapeHtml(b.desc)}</div>
           </div>
         </div>
       `;
     }).join('');
+  }
+
+  const cheatBadge = document.getElementById('anti-cheat-status-badge');
+  if (cheatBadge) {
+    cheatBadge.className = tamperDetected
+      ? 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 flex items-center gap-1'
+      : 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1';
+    cheatBadge.textContent = tamperDetected
+      ? '🚨 ตรวจพบการดัดแปลงข้อมูลจากภายนอก'
+      : '🛡️ ระบบป้องกันโกง: ปกติ';
+  }
+
+  const lockBtn = document.getElementById('parent-lock-toggle-btn');
+  if (lockBtn) {
+    const unlocked = isParentUnlocked();
+    lockBtn.textContent = unlocked ? '🔒 ล็อกกลับโหมดเด็ก' : '🔓 ปลดล็อกผู้ปกครอง';
+    lockBtn.className = unlocked
+      ? 'px-3 py-1 rounded-xl text-xs font-bold border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition'
+      : 'px-3 py-1 rounded-xl text-xs font-bold border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 transition';
+  }
+
+  const r10Btn = document.getElementById('redeem-10baht-btn');
+  const rAllBtn = document.getElementById('redeem-all-btn');
+  if (r10Btn) r10Btn.disabled = totalStars < 100;
+  if (rAllBtn) {
+    rAllBtn.disabled = totalStars <= 0;
+    rAllBtn.textContent = totalStars > 0 ? `แลกทั้งหมด (฿${formatBaht(totalStars)})` : 'แลกยอดทั้งหมด';
+  }
+
+  const logEl = document.getElementById('reward-audit-log');
+  if (logEl) {
+    const entries = userProgress.rewardLog || [];
+    logEl.innerHTML = entries.length === 0
+      ? '<div class="py-2 text-center text-slate-400">ยังไม่มีประวัติการได้รับดาว/แลกเงิน</div>'
+      : entries.map(e => `
+          <div class="py-1.5 flex items-center justify-between gap-2">
+            <span class="truncate"><b class="text-slate-700">${escapeHtml(e.badge)}</b> ${escapeHtml(e.text)}</span>
+            <span class="text-[10px] text-slate-400 shrink-0">${escapeHtml(e.ts)}</span>
+          </div>
+        `).join('');
   }
 
   document.getElementById('stats-modal')?.classList.remove('hidden');
@@ -2202,23 +2656,86 @@ function closeStatsModal() {
   document.getElementById('stats-modal')?.classList.add('hidden');
 }
 
-function recordWordAttempt(item, isCorrect) {
-  if (!item || !currentCategory) return;
+function getNoStarReasonThai(reason) {
+  if (reason === 'used_guide') return 'โหมดทาบเฉลยไม่คิดดาว';
+  if (reason === 'custom_category') return 'ชุดคำศัพท์สร้างเองไม่คิดดาวเงิน';
+  if (reason === 'too_fast') return 'ตอบเร็วผิดปกติ (ต้องคิดอย่างน้อย 0.8 วิ)';
+  if (reason === 'daily_cap') return 'ครบโควตาสูงสุด 100 ดาววันนี้แล้ว';
+  if (reason === 'word_done_today') return 'คำนี้ได้ดาวไปแล้ววันนี้ (สูงสุด 2 โหมด/วัน)';
+  if (reason === 'no_ink') return 'ยังไม่มีลายมือจริงบนกระดาน';
+  return 'โหมดฝึกซ้อม';
+}
+
+function recordWordAttempt(item, isCorrect, meta = {}) {
+  if (!item || !currentCategory) return { awarded: false, reason: 'invalid' };
   const key = getWordKey(item);
+  const mode = meta.mode || 'practice';
+  const today = getTodayDateStr();
+
+  if (userProgress.earnedToday.date !== today) {
+    userProgress.earnedToday = { date: today, byWord: {} };
+  }
+
   if (isCorrect) {
-    addStar(1);
+    userProgress.stats.currentCombo = (userProgress.stats.currentCombo || 0) + 1;
+    if (userProgress.stats.currentCombo > (userProgress.stats.bestCombo || 0)) {
+      userProgress.stats.bestCombo = userProgress.stats.currentCombo;
+    }
+
     if (userProgress.wrongCounts[key]) {
       userProgress.wrongCounts[key]--;
       if (userProgress.wrongCounts[key] <= 0) {
         delete userProgress.wrongCounts[key];
       }
     }
-  } else {
-    userProgress.wrongCounts[key] = (userProgress.wrongCounts[key] || 0) + 1;
-    delete userProgress.mastered[key];
+
+    // Anti-cheat reward eligibility checks
+    let denyReason = '';
+    const isCustomCat = String(currentCategory.id).startsWith('custom_');
+    const isClockTampered = Boolean(userProgress.stats.highestDateSeen && today < userProgress.stats.highestDateSeen);
+    const todayStars = userProgress.stats.lastActiveDate === today ? (userProgress.stats.starsToday || 0) : 0;
+    const earnedModes = Array.isArray(userProgress.earnedToday.byWord[key]) ? userProgress.earnedToday.byWord[key] : [];
+
+    if (isCustomCat) denyReason = 'custom_category';
+    else if (meta.usedGuide) denyReason = 'used_guide';
+    else if (typeof meta.elapsedMs === 'number' && meta.elapsedMs < MIN_SOLVE_MS) denyReason = 'too_fast';
+    else if (isClockTampered || todayStars >= DAILY_STAR_CAP) denyReason = 'daily_cap';
+    else if (earnedModes.includes(mode) || earnedModes.length >= 2) denyReason = 'word_done_today';
+
+    let awarded = false;
+    if (!denyReason) {
+      earnedModes.push(mode);
+      userProgress.earnedToday.byWord[key] = earnedModes;
+      if (mode === 'dictation_ocr' || mode === 'dictation_ai') {
+        userProgress.stats.ocrPasses = (userProgress.stats.ocrPasses || 0) + 1;
+      }
+      const modeNames = {
+        dictation_ocr: 'เขียน(OCR)',
+        dictation_ai: 'เขียน(AI)',
+        dictation_kb: 'พิมพ์คำบอก',
+        dictation_pen_parent: 'เขียน(ผู้ปกครอง)',
+        quiz: 'ตัวเลือก',
+        connect: 'โยงเส้น',
+        picture: 'เติมภาพ'
+      };
+      addStar(1, {
+        badge: '⭐ +1',
+        text: `${modeNames[mode] || mode}: "${item.word}"`
+      });
+      awarded = true;
+    }
+
+    saveUserProgress();
+    updateProgressBadges();
+    return { awarded, reason: denyReason, combo: userProgress.stats.currentCombo };
   }
+
+  userProgress.stats.currentCombo = 0;
+  userProgress.wrongCounts[key] = (userProgress.wrongCounts[key] || 0) + 1;
+  delete userProgress.mastered[key];
   saveUserProgress();
   updateProgressBadges();
+  return { awarded: false, reason: 'wrong', combo: 0 };
 }
 
 function updateProgressBadges() {
@@ -2266,18 +2783,19 @@ function toggleWeakWordsMode() {
 }
 
 function resetSavedProgress() {
-  if (!confirm('ต้องการล้างสถิติ ดาวสะสม และคำที่ตอบผิดทั้งหมดใช่หรือไม่?')) return;
-  userProgress = {
-    mastered: {},
-    wrongCounts: {},
-    stats: { totalStars: 0, starsToday: 0, lastActiveDate: '', streakDays: 0 }
-  };
-  weakOnlyMode = false;
-  saveUserProgress();
-  updateStarBadgeUI();
-  updateWeakModeButtonUI();
-  applyFilters();
-  AudioEngine.click();
+  requireParentUnlock(() => {
+    if (!confirm('ต้องการล้างสถิติ ดาวสะสม ถ้วยรางวัล และคำที่ตอบผิดทั้งหมดใช่หรือไม่?')) return;
+    const keepPin = userProgress.parentPinHash || '';
+    userProgress = getDefaultProgress();
+    userProgress.parentPinHash = keepPin;
+    weakOnlyMode = false;
+    tamperDetected = false;
+    saveUserProgress();
+    updateStarBadgeUI();
+    updateWeakModeButtonUI();
+    applyFilters();
+    AudioEngine.click();
+  });
 }
 
 function populateRanges() {
@@ -2445,11 +2963,41 @@ function downloadHandwritingPNG() {
   AudioEngine.click();
 }
 
+function hasMeaningfulCanvasInk() {
+  let totalLen = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let inkStrokes = 0;
+
+  for (let i = 0; i < CanvasManager.strokes.length; i++) {
+    const s = CanvasManager.strokes[i];
+    if (!s || s.isEraser || !Array.isArray(s.points) || s.points.length === 0) continue;
+    inkStrokes++;
+    for (let j = 0; j < s.points.length; j++) {
+      const p = s.points[j];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+      if (j > 0) {
+        const prev = s.points[j - 1];
+        totalLen += Math.hypot(p.x - prev.x, p.y - prev.y);
+      }
+    }
+  }
+  const span = inkStrokes > 0 ? ((maxX - minX) + (maxY - minY)) : 0;
+  return inkStrokes >= 1 && totalLen >= 35 && span >= 16;
+}
+
 function loadDictationQuestion() {
   ocrRunToken++;
   cancelPenAutoReveal(false);
   penAnswerRevealed = false;
   penGradedThisQuestion = false;
+  usedDictationGuideThisWord = false;
+  dictationLoadedAt = Date.now();
   clearTimeout(dictationAdvanceTimer);
   if (dictationWords.length === 0) return;
   currentDictationWord = dictationWords[dictationIndex];
@@ -2652,19 +3200,40 @@ function revealPenAnswer(isAuto = false) {
 
 function gradePenAnswer(isCorrect) {
   if (penGradedThisQuestion || !currentDictationWord) return;
+
+  if (isCorrect) {
+    if (!hasMeaningfulCanvasInk()) {
+      showStarToast('✏️ ต้องเขียนลายมือบนกระดานก่อนตรวจ จึงจะให้ดาวได้ครับ');
+      return;
+    }
+    requireParentUnlock(() => {
+      if (penGradedThisQuestion || !currentDictationWord) return;
+      penGradedThisQuestion = true;
+      ocrRunToken++;
+      clearTimeout(dictationAdvanceTimer);
+      const attempt = recordWordAttempt(currentDictationWord, true, {
+        mode: 'dictation_pen_parent',
+        usedGuide: usedDictationGuideThisWord,
+        elapsedMs: Date.now() - (dictationLoadedAt || Date.now())
+      });
+      AudioEngine.correct();
+      dictationScore.correct++;
+      document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
+      if (!attempt.awarded) {
+        showStarToast(`บันทึกคะแนนแล้ว (${getNoStarReasonThai(attempt.reason)})`);
+      }
+      nextDictationWord();
+    });
+    return;
+  }
+
   penGradedThisQuestion = true;
   ocrRunToken++;
   clearTimeout(dictationAdvanceTimer);
-  recordWordAttempt(currentDictationWord, isCorrect);
-  if (isCorrect) {
-    AudioEngine.correct();
-    dictationScore.correct++;
-    document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
-  } else {
-    AudioEngine.wrong();
-    dictationScore.wrong++;
-    document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
-  }
+  recordWordAttempt(currentDictationWord, false, { mode: 'dictation_pen_parent' });
+  AudioEngine.wrong();
+  dictationScore.wrong++;
+  document.getElementById('dictation-wrong-count').textContent = dictationScore.wrong;
   nextDictationWord();
 }
 
@@ -2673,6 +3242,7 @@ function submitDictation(e) {
   if (!currentDictationWord) return;
 
   const input = document.getElementById('dictation-input');
+  if (input.disabled) return;
   const userAns = input.value.trim().toLowerCase();
   const targetAns = currentDictationWord.word.trim().toLowerCase();
 
@@ -2680,15 +3250,21 @@ function submitDictation(e) {
   feedback.classList.remove('hidden');
 
   const isCorrect = userAns === targetAns;
-  recordWordAttempt(currentDictationWord, isCorrect);
+  const attempt = recordWordAttempt(currentDictationWord, isCorrect, {
+    mode: 'dictation_kb',
+    elapsedMs: Date.now() - (dictationLoadedAt || Date.now())
+  });
 
   if (isCorrect) {
     AudioEngine.correct();
     dictationScore.correct++;
     document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
 
+    const starBadge = attempt.awarded
+      ? '⭐ +1 ดาว (+฿0.10)'
+      : `(${getNoStarReasonThai(attempt.reason)})`;
     feedback.className = 'p-4 rounded-2xl text-center text-sm font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
-    feedback.innerHTML = `🎉 ยอดเยี่ยมมาก! สะกดถูกต้อง: <span class="font-extrabold text-emerald-900 underline">${escapeHtml(currentDictationWord.word)}</span>`;
+    feedback.innerHTML = `🎉 ยอดเยี่ยมมาก! สะกดถูกต้อง: <span class="font-extrabold text-emerald-900 underline">${escapeHtml(currentDictationWord.word)}</span> <span class="ml-1 text-xs">${escapeHtml(starBadge)}</span>`;
 
     input.disabled = true;
     document.getElementById('dictation-submit-btn').classList.add('hidden');
@@ -2805,12 +3381,10 @@ function markCardMastered() {
   const item = activeWords[cardIndex];
   if (item && currentCategory) {
     const key = getWordKey(item);
-    const wasNew = !userProgress.mastered[key];
     userProgress.mastered[key] = true;
     delete userProgress.wrongCounts[key];
-    if (wasNew) addStar(1);
-    else saveUserProgress();
-    if (wasNew) saveUserProgress();
+    // Flashcard review records mastery only (anti-cheat: money stars are earned in tests/dictation)
+    saveUserProgress();
     updateProgressBadges();
     if (activeTab !== 'list') renderTable();
   }
@@ -2882,6 +3456,8 @@ function pickQuizDistractors(targetWord, count = 3) {
 
 function loadQuizQuestion() {
   if (quizQuestions.length === 0) return;
+  quizAnsweredThisQuestion = false;
+  quizLoadedAt = Date.now();
   currentQuizWord = quizQuestions[quizIndex];
   document.getElementById('quiz-index').textContent = quizIndex + 1;
 
@@ -2930,11 +3506,16 @@ function speakQuizWord() {
 }
 
 function selectQuizAnswer(chosenOpt, chosenBtn) {
+  if (quizAnsweredThisQuestion || !currentQuizWord) return;
+  quizAnsweredThisQuestion = true;
   const buttons = document.querySelectorAll('.quiz-opt-btn');
   buttons.forEach(btn => (btn.disabled = true));
 
   const isCorrect = chosenOpt.id === currentQuizWord.id;
-  recordWordAttempt(currentQuizWord, isCorrect);
+  recordWordAttempt(currentQuizWord, isCorrect, {
+    mode: 'quiz',
+    elapsedMs: Date.now() - (quizLoadedAt || Date.now())
+  });
 
   if (isCorrect) {
     AudioEngine.correct();
@@ -2998,6 +3579,7 @@ function initConnectQuiz() {
   connectSelected = null;
   connectDragState = null;
   connectChecked = false;
+  connectLoadedAt = Date.now();
 
   const shuffled = shuffleArray(activeWords);
   const picked = [];
@@ -3341,10 +3923,11 @@ function checkConnectAnswers() {
 
   let correctCount = 0;
   const linkMap = new Map(connectLinks.map(l => [l.leftId, l.rightId]));
+  const elapsedMs = Date.now() - (connectLoadedAt || Date.now());
   connectPairs.forEach(item => {
     const isOk = linkMap.get(item.id) === item.id;
     if (isOk) correctCount++;
-    recordWordAttempt(item, isOk);
+    recordWordAttempt(item, isOk, { mode: 'connect', elapsedMs });
   });
 
   connectTotalScore += correctCount;
@@ -3496,6 +4079,7 @@ function getWordVisual(item) {
 function initPictureQuiz() {
   pictureChecked = false;
   pictureFocusedSlot = 0;
+  pictureLoadedAt = Date.now();
 
   const noteEl = document.getElementById('picture-pool-note');
   const resultEl = document.getElementById('picture-round-result');
@@ -3725,12 +4309,13 @@ function checkPictureAnswers() {
 
   const bankByUid = new Map(pictureBank.map(b => [b.uid, b]));
   let roundCorrect = 0;
+  const elapsedMs = Date.now() - (pictureLoadedAt || Date.now());
   pictureItems.forEach((item, idx) => {
     const placedUid = pictureSlots[idx];
     const placedChip = placedUid ? bankByUid.get(placedUid) : null;
     const isOk = !!(placedChip && placedChip.id === item.id);
     if (isOk) roundCorrect++;
-    recordWordAttempt(item, isOk);
+    recordWordAttempt(item, isOk, { mode: 'picture', elapsedMs });
   });
 
   pictureScore += roundCorrect;
