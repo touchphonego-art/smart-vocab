@@ -1,6 +1,7 @@
-const CACHE_NAME = 'smartvocab-v10';
+const CACHE_NAME = 'smartvocab-v11';
 const FONT_CACHE_NAME = 'smartvocab-fonts-v1';
 const AUDIO_CACHE_NAME = 'smartvocab-audio-v1';
+const OCR_CACHE_NAME = 'smartvocab-ocr-v1';
 const GOOGLE_FONTS_CSS_URL = 'https://fonts.googleapis.com/css2?family=Andika:wght@400;700&family=Mali:wght@400;600;700&family=Prompt:wght@400;600;700&family=Sarabun:wght@400;600;700;800&display=swap';
 
 const CORE_ASSETS = [
@@ -17,6 +18,10 @@ const CORE_ASSETS = [
 
 function isFontOrigin(origin) {
   return origin === 'https://fonts.googleapis.com' || origin === 'https://fonts.gstatic.com';
+}
+
+function isOcrOrigin(origin) {
+  return origin === 'https://cdn.jsdelivr.net' || origin === 'https://tessdata.projectnaptha.com';
 }
 
 async function prewarmGoogleFonts() {
@@ -55,7 +60,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== CACHE_NAME && k !== FONT_CACHE_NAME && k !== AUDIO_CACHE_NAME)
+          .filter((k) => k !== CACHE_NAME && k !== FONT_CACHE_NAME && k !== AUDIO_CACHE_NAME && k !== OCR_CACHE_NAME)
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -83,6 +88,22 @@ self.addEventListener('fetch', (event) => {
         }
         const res = await fetch(event.request);
         if (res && (res.ok || res.type === 'opaque')) {
+          await cache.put(event.request, res.clone());
+        }
+        return res;
+      })
+    );
+    return;
+  }
+
+  // Cache-first on demand for Tesseract.js script, WASM core, and language traineddata
+  if (isOcrOrigin(url.origin)) {
+    event.respondWith(
+      caches.open(OCR_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(event.request);
+        if (cached) return cached;
+        const res = await fetch(event.request);
+        if (res && res.ok) {
           await cache.put(event.request, res.clone());
         }
         return res;

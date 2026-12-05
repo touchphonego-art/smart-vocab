@@ -23,9 +23,15 @@ let dictationScore = { correct: 0, wrong: 0 };
 let currentDictationWord = null;
 let dictationAdvanceTimer = null;
 let autoRevealPen = true;
+let autoOcrPen = true;
 let penAutoRevealTimer = null;
 let penAutoRevealInterval = null;
 let penAnswerRevealed = false;
+let penGradedThisQuestion = false;
+let ocrRunToken = 0;
+let tesseractLoadPromise = null;
+const ocrWorkers = {};
+let ocrActiveProgressHandler = null;
 let speakTimer = null;
 let weakOnlyMode = false;
 
@@ -653,7 +659,10 @@ function cancelPenAutoReveal(updateUI = true) {
 function updateAutoRevealPenUI() {
   const btn = document.getElementById('pen-auto-reveal-btn');
   const label = document.getElementById('pen-auto-reveal-label');
+  const ocrBtn = document.getElementById('pen-auto-ocr-btn');
+  const ocrLabel = document.getElementById('pen-auto-ocr-label');
   const status = document.getElementById('pen-auto-reveal-status');
+
   if (btn && label) {
     label.textContent = autoRevealPen ? 'เปิด' : 'ปิด';
     if (autoRevealPen) {
@@ -664,15 +673,315 @@ function updateAutoRevealPenUI() {
       btn.classList.add('bg-white', 'text-slate-600', 'border-slate-200');
     }
   }
+
+  if (ocrBtn && ocrLabel) {
+    ocrLabel.textContent = autoOcrPen ? 'เปิด' : 'ปิด';
+    if (autoOcrPen) {
+      ocrBtn.classList.add('bg-teal-50', 'text-teal-800', 'border-teal-200');
+      ocrBtn.classList.remove('bg-white', 'text-slate-600', 'border-slate-200');
+    } else {
+      ocrBtn.classList.remove('bg-teal-50', 'text-teal-800', 'border-teal-200');
+      ocrBtn.classList.add('bg-white', 'text-slate-600', 'border-slate-200');
+    }
+  }
+
   if (status && !penAutoRevealInterval) {
     status.classList.remove('text-amber-700', 'font-bold');
     status.classList.add('text-slate-500');
-    if (penAnswerRevealed) {
-      status.textContent = '✅ แสดงคำเฉลยแล้ว • กดให้คะแนนด้านล่างได้เลย';
+    if (penGradedThisQuestion) {
+      status.textContent = '🎉 ตรวจให้คะแนนเรียบร้อยแล้ว';
+    } else if (penAnswerRevealed) {
+      status.textContent = '✅ แสดงคำเฉลยแล้ว • ตรวจสอบและกดให้คะแนนด้านล่างได้';
     } else if (autoRevealPen) {
-      status.textContent = 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยให้อัตโนมัติ';
+      status.textContent = autoOcrPen
+        ? 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยและอ่านลายมือให้คะแนนอัตโนมัติ'
+        : 'เขียนเสร็จแล้วหยุดปากกา 2.5 วิ ระบบจะเฉลยให้อัตโนมัติ';
     } else {
       status.textContent = 'ปิดเฉลยอัตโนมัติอยู่ • กดปุ่มแสดงคำเฉลยเมื่อพร้อม';
+    }
+  }
+}
+
+function toggleAutoOcrPen() {
+  autoOcrPen = !autoOcrPen;
+  if (!autoOcrPen) ocrRunToken++;
+  try { localStorage.setItem('smartvocab_auto_ocr_pen', autoOcrPen ? '1' : '0'); } catch (_) {}
+  updateAutoRevealPenUI();
+  AudioEngine.click();
+}
+
+const TESSERACT_CDN_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+
+function ensureTesseractLoaded() {
+  if (window.Tesseract && typeof window.Tesseract.createWorker === 'function') {
+    return Promise.resolve(window.Tesseract);
+  }
+  if (tesseractLoadPromise) return tesseractLoadPromise;
+
+  tesseractLoadPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${TESSERACT_CDN_URL}"]`);
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.Tesseract), { once: true });
+      existing.addEventListener('error', () => {
+        tesseractLoadPromise = null;
+        reject(new Error('Tesseract load failed'));
+      }, { once: true });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = TESSERACT_CDN_URL;
+    script.async = true;
+    const timer = setTimeout(() => {
+      tesseractLoadPromise = null;
+      reject(new Error('Tesseract load timeout'));
+    }, 12000);
+
+    script.onload = () => {
+      clearTimeout(timer);
+      if (window.Tesseract && typeof window.Tesseract.createWorker === 'function') {
+        resolve(window.Tesseract);
+      } else {
+        tesseractLoadPromise = null;
+        reject(new Error('Tesseract missing after load'));
+      }
+    };
+    script.onerror = () => {
+      clearTimeout(timer);
+      tesseractLoadPromise = null;
+      reject(new Error('Tesseract load failed'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return tesseractLoadPromise;
+}
+
+async function getOcrWorker(langCode, onProgress) {
+  ocrActiveProgressHandler = onProgress || null;
+  if (!ocrWorkers[langCode]) {
+    ocrWorkers[langCode] = (async () => {
+      const TesseractLib = await ensureTesseractLoaded();
+      return TesseractLib.createWorker(langCode, 1, {
+        logger: (m) => {
+          if (typeof ocrActiveProgressHandler === 'function') {
+            ocrActiveProgressHandler(m);
+          }
+        }
+      });
+    })().catch((err) => {
+      delete ocrWorkers[langCode];
+      throw err;
+    });
+  }
+  return ocrWorkers[langCode];
+}
+
+function buildOcrInputDataUrl() {
+  const src = CanvasManager.canvas;
+  if (!src || src.width === 0 || src.height === 0) return null;
+  const sctx = src.getContext('2d');
+  const w = src.width;
+  const h = src.height;
+  const imgData = sctx.getImageData(0, 0, w, h);
+  const px = imgData.data;
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < h; y++) {
+    const rowOffset = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (px[rowOffset + x * 4 + 3] > 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) return null;
+
+  const cropW = maxX - minX + 1;
+  const cropH = maxY - minY + 1;
+
+  const cropCanvas = document.createElement('canvas');
+  cropCanvas.width = cropW;
+  cropCanvas.height = cropH;
+  const cctx = cropCanvas.getContext('2d');
+  cctx.drawImage(src, minX, minY, cropW, cropH, 0, 0, cropW, cropH);
+
+  // Convert any colored pen strokes into high-contrast black ink on transparent bg
+  const cImg = cctx.getImageData(0, 0, cropW, cropH);
+  const cpx = cImg.data;
+  for (let i = 0; i < cpx.length; i += 4) {
+    const a = cpx[i + 3];
+    if (a > 24) {
+      cpx[i] = 0;
+      cpx[i + 1] = 0;
+      cpx[i + 2] = 0;
+      cpx[i + 3] = Math.min(255, Math.round(a * 1.4));
+    } else {
+      cpx[i + 3] = 0;
+    }
+  }
+  cctx.putImageData(cImg, 0, 0);
+
+  // Normalize height around ~110px with generous white quiet-zone padding for Tesseract LSTM
+  const scale = Math.min(3.5, Math.max(0.55, 110 / Math.max(24, cropH), 160 / Math.max(24, cropW)));
+  const scaledW = Math.min(840, Math.max(20, Math.round(cropW * scale)));
+  const scaledH = Math.min(280, Math.max(20, Math.round(cropH * scale)));
+  const pad = 42;
+
+  const out = document.createElement('canvas');
+  out.width = scaledW + pad * 2;
+  out.height = scaledH + pad * 2;
+  const octx = out.getContext('2d');
+  octx.fillStyle = '#ffffff';
+  octx.fillRect(0, 0, out.width, out.height);
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(cropCanvas, pad, pad, scaledW, scaledH);
+
+  return out.toDataURL('image/png');
+}
+
+function normalizeOcrText(str, lang) {
+  let s = String(str || '').normalize('NFC').trim();
+  s = s.replace(/[|¦_=*~`'".,!?;:()[\]{}<>/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return lang === 'en' ? s.toLowerCase() : s.replace(/\s+/g, '');
+}
+
+async function runPenOcrCheck(targetItem, lang) {
+  const hasInk = CanvasManager.strokes.some(s => !s.isEraser && s.points && s.points.length > 0);
+  const ocrResultEl = document.getElementById('pen-ocr-result');
+  const statusEl = document.getElementById('pen-auto-reveal-status');
+
+  if (!hasInk || !targetItem) {
+    if (ocrResultEl) ocrResultEl.textContent = 'ยังไม่มีลายมือบนกระดาน • กดให้คะแนนด้วยตนเองด้านล่างได้เลยครับ';
+    return;
+  }
+
+  const dataUrl = buildOcrInputDataUrl();
+  if (!dataUrl) {
+    if (ocrResultEl) ocrResultEl.textContent = 'ยังไม่มีลายมือบนกระดาน • กดให้คะแนนด้วยตนเองด้านล่างได้เลยครับ';
+    return;
+  }
+
+  const myToken = ++ocrRunToken;
+  const langCode = lang === 'en' ? 'eng' : 'tha';
+  const targetWord = String(targetItem.word || '').trim();
+
+  if (ocrResultEl) {
+    ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-white/80 border border-indigo-200/80 text-xs font-semibold text-indigo-700';
+    ocrResultEl.textContent = '🔍 กำลังอ่านลายมือด้วยระบบ OCR ในเบราว์เซอร์...';
+  }
+  if (statusEl) {
+    statusEl.textContent = '🔍 กำลังอ่านลายมือบนกระดาน...';
+  }
+
+  try {
+    const isStale = () => (
+      myToken !== ocrRunToken ||
+      penGradedThisQuestion ||
+      activeTab !== 'dictation' ||
+      dictationInputMode !== 'pen' ||
+      currentDictationWord !== targetItem
+    );
+
+    const onProgress = (m) => {
+      if (isStale()) return;
+      if (m && m.status && statusEl) {
+        const pct = typeof m.progress === 'number' ? ` ${Math.round(m.progress * 100)}%` : '';
+        if (m.status.includes('loading language')) {
+          statusEl.textContent = `⏳ กำลังโหลดไฟล์ภาษา OCR (ครั้งแรก)${pct}...`;
+          if (ocrResultEl) ocrResultEl.textContent = `⏳ กำลังเตรียมตัวอ่านลายมือ${pct}...`;
+        } else if (m.status === 'recognizing text') {
+          statusEl.textContent = `🔍 กำลังอ่านลายมือ${pct}...`;
+        }
+      }
+    };
+
+    const ocrTask = (async () => {
+      const worker = await getOcrWorker(langCode, onProgress);
+      if (isStale()) return null;
+      const psm = /\s/.test(targetWord) ? '7' : '8';
+      const params = { tessedit_pageseg_mode: psm };
+      if (lang === 'en') {
+        params.tessedit_char_whitelist = /[0-9]/.test(targetWord)
+          ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 '-"
+          : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz '-";
+      } else {
+        params.tessedit_char_whitelist = '';
+      }
+      await worker.setParameters(params);
+      return worker.recognize(dataUrl);
+    })();
+
+    const timeoutTask = new Promise((_, reject) => setTimeout(() => reject(new Error('OCR timeout')), 20000));
+    const result = await Promise.race([ocrTask, timeoutTask]);
+    if (!result || isStale()) return;
+
+    const rawText = (result.data?.text || '').replace(/\s+/g, ' ').trim();
+    const normOcr = normalizeOcrText(rawText, lang);
+    const normTarget = normalizeOcrText(targetWord, lang);
+    const isExactMatch = Boolean(
+      normOcr &&
+      normTarget &&
+      (normOcr === normTarget || normOcr.replace(/\s+/g, '') === normTarget.replace(/\s+/g, ''))
+    );
+
+    if (isExactMatch) {
+      penGradedThisQuestion = true;
+      recordWordAttempt(targetItem, true);
+      AudioEngine.correct();
+      dictationScore.correct++;
+      document.getElementById('dictation-correct-count').textContent = dictationScore.correct;
+
+      document.getElementById('pen-self-grade-box')?.classList.add('hidden');
+      document.getElementById('pen-self-grade-box')?.classList.remove('flex');
+      document.getElementById('pen-reveal-btn')?.classList.add('hidden');
+      updateAutoRevealPenUI();
+
+      const feedback = document.getElementById('dictation-feedback');
+      if (feedback) {
+        feedback.className = 'p-4 rounded-2xl text-center bg-emerald-50 text-emerald-900 border border-emerald-200';
+        feedback.innerHTML = `
+          <div class="text-base sm:text-lg font-extrabold text-emerald-700 mb-1">🎉 ยอดเยี่ยม! OCR อ่านลายมือได้ตรงคำตอบ (+1 คะแนน)</div>
+          <div class="text-3xl font-extrabold text-emerald-900 my-1">${escapeHtml(targetItem.word)}</div>
+          <div class="text-xs text-emerald-700 font-medium">ระบบอ่านได้: "${escapeHtml(rawText)}" • คำอ่าน: [${escapeHtml(targetItem.pronunciation)}]</div>
+          <div class="mt-3 flex items-center justify-center gap-2">
+            <button type="button" onclick="nextDictationWord()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-sm">
+              ไปคำต่อไปเลย →
+            </button>
+          </div>
+        `;
+      }
+
+      clearTimeout(dictationAdvanceTimer);
+      dictationAdvanceTimer = setTimeout(() => {
+        if (activeTab === 'dictation' && dictationInputMode === 'pen' && currentDictationWord === targetItem) {
+          nextDictationWord();
+        }
+      }, 2000);
+    } else {
+      updateAutoRevealPenUI();
+      if (ocrResultEl) {
+        ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800';
+        ocrResultEl.textContent = rawText
+          ? `🔍 OCR อ่านได้ว่า: "${rawText}" (ยังไม่มั่นใจพอตัดสินอัตโนมัติ — หากเขียนถูกตามเฉลย กด "เขียนถูกต้อง (+1)" ด้านล่างได้เลยครับ)`
+          : '🔍 OCR ยังอ่านลายมือไม่ชัด • เทียบกับเฉลยด้านบนแล้วกดให้คะแนนด้านล่างได้เลยครับ';
+      }
+    }
+  } catch (_) {
+    if (myToken !== ocrRunToken || penGradedThisQuestion) return;
+    updateAutoRevealPenUI();
+    if (ocrResultEl) {
+      ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-white/80 border border-slate-200 text-xs font-medium text-slate-600';
+      ocrResultEl.textContent = '⚠️ โหมด OCR ไม่พร้อมใช้งานขณะนี้ (อาจยังไม่ได้เชื่อมต่ออินเทอร์เน็ตครั้งแรก) • กดให้คะแนนด้านล่างได้เลยครับ';
     }
   }
 }
@@ -728,6 +1037,7 @@ function undoStroke() {
 }
 
 function clearCanvas() {
+  ocrRunToken++;
   cancelPenAutoReveal(false);
   CanvasManager.clear();
   updateAutoRevealPenUI();
@@ -735,6 +1045,7 @@ function clearCanvas() {
 }
 
 function setInputMode(mode) {
+  ocrRunToken++;
   cancelPenAutoReveal();
   dictationInputMode = mode;
   const penBtn = document.getElementById('mode-pen-btn');
@@ -1280,6 +1591,8 @@ window.addEventListener('DOMContentLoaded', () => {
     speakMeaning = localStorage.getItem('smartvocab_speak_meaning') === '1';
     const savedAutoReveal = localStorage.getItem('smartvocab_auto_reveal_pen');
     if (savedAutoReveal !== null) autoRevealPen = savedAutoReveal === '1';
+    const savedAutoOcr = localStorage.getItem('smartvocab_auto_ocr_pen');
+    if (savedAutoOcr !== null) autoOcrPen = savedAutoOcr === '1';
   } catch (_) {
     applyFont('sarabun', false);
   }
@@ -1602,6 +1915,7 @@ function applyFilters() {
 }
 
 function switchTab(tab) {
+  ocrRunToken++;
   cancelPenAutoReveal();
   clearTimeout(dictationAdvanceTimer);
   clearTimeout(speakTimer);
@@ -1705,8 +2019,10 @@ function downloadHandwritingPNG() {
 }
 
 function loadDictationQuestion() {
+  ocrRunToken++;
   cancelPenAutoReveal(false);
   penAnswerRevealed = false;
+  penGradedThisQuestion = false;
   clearTimeout(dictationAdvanceTimer);
   if (dictationWords.length === 0) return;
   currentDictationWord = dictationWords[dictationIndex];
@@ -1877,7 +2193,7 @@ function showDictationHint() {
 }
 
 function revealPenAnswer(isAuto = false) {
-  if (!currentDictationWord) return;
+  if (!currentDictationWord || penGradedThisQuestion) return;
   cancelPenAutoReveal(false);
   penAnswerRevealed = true;
   updateAutoRevealPenUI();
@@ -1894,15 +2210,24 @@ function revealPenAnswer(isAuto = false) {
     <div class="mb-1">${revealTitle}</div>
     <div class="text-3xl font-extrabold text-indigo-700 my-1">${escapeHtml(currentDictationWord.word)}</div>
     <div class="text-xs text-indigo-500 font-normal">คำอ่าน: [${escapeHtml(currentDictationWord.pronunciation)}] • เทียบกับลายมือของคุณบนกระดานด้านบน แล้วให้คะแนนตนเอง:</div>
+    <div id="pen-ocr-result" class="${autoOcrPen ? '' : 'hidden'} mt-2 px-3 py-2 rounded-xl bg-white/80 border border-indigo-200/80 text-xs font-semibold text-indigo-700"></div>
   `;
 
   document.getElementById('pen-reveal-btn').classList.add('hidden');
   const gradeBox = document.getElementById('pen-self-grade-box');
   gradeBox.classList.remove('hidden');
   gradeBox.classList.add('flex');
+
+  if (autoOcrPen) {
+    runPenOcrCheck(currentDictationWord, currentCategory?.lang || 'en');
+  }
 }
 
 function gradePenAnswer(isCorrect) {
+  if (penGradedThisQuestion || !currentDictationWord) return;
+  penGradedThisQuestion = true;
+  ocrRunToken++;
+  clearTimeout(dictationAdvanceTimer);
   recordWordAttempt(currentDictationWord, isCorrect);
   if (isCorrect) {
     AudioEngine.correct();
