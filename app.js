@@ -857,7 +857,7 @@ function setVoiceGender(gender) {
 
   const lang = currentCategory?.lang || 'en';
   const sample = lang === 'th' ? (voiceGender === 'male' ? 'สวัสดีครับ' : 'สวัสดีค่ะ') : 'Hello';
-  speakText(sample, lang);
+  speakText(sample, lang, { part: 'sample' });
 }
 
 function onVoiceSelectChange() {
@@ -882,7 +882,7 @@ function onVoiceSelectChange() {
 
   const lang = currentCategory?.lang || 'en';
   const sample = lang === 'th' ? (voiceGender === 'male' ? 'สวัสดีครับ' : 'สวัสดีค่ะ') : 'Hello';
-  speakText(sample, lang);
+  speakText(sample, lang, { part: 'sample' });
 }
 
 function resolveVoiceAndPitch(lang) {
@@ -1000,13 +1000,22 @@ function playWebSpeechOnce(text, lang, rate, sessionId) {
   });
 }
 
-async function playSingleUtterance(text, lang, rate, wordObj, sessionId) {
+async function playSingleUtterance(text, lang, rate, wordObj, sessionId, part = 'word') {
   if (sessionId !== activeSpeakSession || !text) return;
   const isBuiltIn = currentCategory && !String(currentCategory.id).startsWith('custom_');
-  if (wordObj && wordObj.id !== undefined && isBuiltIn && selectedVoiceURI === 'auto') {
-    const mp3Url = `audio/${currentCategory.id}/${wordObj.id}_${voiceGender}.mp3`;
-    const played = await playMp3Once(mp3Url, rate, sessionId);
-    if (played || sessionId !== activeSpeakSession) return;
+  if (isBuiltIn && selectedVoiceURI === 'auto') {
+    let mp3Url = null;
+    if (part === 'sample') {
+      mp3Url = `audio/sample_${lang === 'en' ? 'en' : 'th'}_${voiceGender}.mp3`;
+    } else if (wordObj && wordObj.id !== undefined) {
+      mp3Url = part === 'meaning'
+        ? `audio/${currentCategory.id}/${wordObj.id}_meaning_${voiceGender}.mp3`
+        : `audio/${currentCategory.id}/${wordObj.id}_${voiceGender}.mp3`;
+    }
+    if (mp3Url) {
+      const played = await playMp3Once(mp3Url, rate, sessionId);
+      if (played || sessionId !== activeSpeakSession) return;
+    }
   }
   await playWebSpeechOnce(text, lang, rate, sessionId);
 }
@@ -1017,22 +1026,23 @@ async function speakText(text, lang, options = {}) {
   const mySession = activeSpeakSession;
   const wordObj = options.item || null;
   const meaningText = options.meaning || null;
+  const mainPart = options.part || 'word';
 
-  await playSingleUtterance(text, lang, speechRate, wordObj, mySession);
+  await playSingleUtterance(text, lang, speechRate, wordObj, mySession, mainPart);
   if (mySession !== activeSpeakSession) return;
 
   if (repeatSpeak) {
     await waitSpeechDelay(360, mySession);
     if (mySession !== activeSpeakSession) return;
     const slowRate = Math.min(0.8, Math.max(0.65, speechRate * 0.72));
-    await playSingleUtterance(text, lang, slowRate, wordObj, mySession);
+    await playSingleUtterance(text, lang, slowRate, wordObj, mySession, mainPart);
     if (mySession !== activeSpeakSession) return;
   }
 
   if (speakMeaning && meaningText) {
     await waitSpeechDelay(340, mySession);
     if (mySession !== activeSpeakSession) return;
-    await playSingleUtterance(meaningText, 'th', speechRate, null, mySession);
+    await playSingleUtterance(meaningText, 'th', speechRate, wordObj, mySession, 'meaning');
   }
 }
 
