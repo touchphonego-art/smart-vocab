@@ -32,7 +32,7 @@ let ocrRunToken = 0;
 let tesseractLoadPromise = null;
 const ocrWorkers = {};
 let ocrActiveProgressHandler = null;
-const DEFAULT_GEMINI_PROXY_URL = '';
+const DEFAULT_GEMINI_PROXY_URL = 'https://smartvocab-ai.touchphonego.workers.dev';
 let geminiProxyUrl = '';
 let geminiApiKey = '';
 let geminiModel = 'gemini-2.5-flash';
@@ -951,6 +951,24 @@ function parseGeminiJson(rawText) {
   }
 }
 
+async function describeGeminiHttpError(res) {
+  let errMsg = '';
+  try {
+    const errJson = await res.json();
+    errMsg = String(errJson?.error?.message || errJson?.error || '');
+  } catch (_) {}
+  if (res.status === 500 && errMsg.includes('GEMINI_API_KEY')) {
+    return 'ยังไม่ได้ใส่ GEMINI_API_KEY ใน Cloudflare Worker Secret';
+  }
+  if (res.status === 400 || res.status === 401 || res.status === 403) {
+    return 'Proxy/API Key ไม่ถูกต้อง หรือ Origin ถูกปฏิเสธ';
+  }
+  if (res.status === 429) {
+    return 'โควตา API ชั่วคราวเต็ม (429)';
+  }
+  return `HTTP ${res.status}`;
+}
+
 async function sendGeminiRequest({ model, payload, signal, overrideProxyUrl = '', overrideKey = '' }) {
   const proxyUrl = (overrideProxyUrl || getActiveGeminiProxyUrl()).trim();
   const key = (overrideKey || geminiApiKey).trim();
@@ -1031,9 +1049,7 @@ async function callGeminiHandwritingCheck(targetItem, lang, dataUrl, myToken, oc
     if (isStale()) return;
 
     if (!res.ok) {
-      let errHint = `HTTP ${res.status}`;
-      if (res.status === 400 || res.status === 401 || res.status === 403) errHint = 'Proxy/API Key ไม่ถูกต้องหรือ Origin ถูกปฏิเสธ';
-      else if (res.status === 429) errHint = 'โควตา API ชั่วคราวเต็ม (429)';
+      const errHint = await describeGeminiHttpError(res);
       updateAutoRevealPenUI();
       if (ocrResultEl) {
         ocrResultEl.className = 'mt-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800';
@@ -1878,12 +1894,10 @@ async function testGeminiApiKey() {
       try { localStorage.setItem('smartvocab_gemini_model', geminiModel); } catch (_) {}
       updateGeminiUI();
       showGeminiStatusMsg(`✅ เชื่อมต่อ${proxyToTest ? 'ผ่าน Proxy ' : ' '}${testModel} สำเร็จ! พร้อมใช้ตรวจลายมือสำรองแล้ว`, 'emerald');
-    } else if (res.status === 400 || res.status === 401 || res.status === 403) {
-      showGeminiStatusMsg('❌ API Key ไม่ถูกต้อง หรือ Origin ถูกจำกัดสิทธิ์ที่ Proxy/Google', 'rose');
-    } else if (res.status === 429) {
-      showGeminiStatusMsg('⏳ โควตาเต็มชั่วคราว (HTTP 429) กรุณารอสักครู่', 'amber');
     } else {
-      showGeminiStatusMsg(`⚠️ เซิร์ฟเวอร์ตอบกลับ HTTP ${res.status}`, 'amber');
+      const errHint = await describeGeminiHttpError(res);
+      const tone = res.status === 429 || res.status >= 500 ? 'amber' : 'rose';
+      showGeminiStatusMsg(`⚠️ ${errHint}`, tone);
     }
   } catch (_) {
     showGeminiStatusMsg('⚠️ เชื่อมต่อปลายทางไม่ได้ (ตรวจสอบ Proxy URL หรืออินเทอร์เน็ต)', 'amber');
