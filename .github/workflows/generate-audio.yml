@@ -55,12 +55,10 @@ jobs:
                       voice = VOICES[(lang, gender)]
                       tasks_spec.append((text, voice, out_path))
 
-          sem = asyncio.Semaphore(8)
-
-          async def gen_one(text, voice, out_path):
+          async def gen_one(sem, text, voice, out_path, attempts=4):
               if os.path.exists(out_path) and os.path.getsize(out_path) > 100:
                   return True
-              for attempt in range(4):
+              for attempt in range(attempts):
                   try:
                       async with sem:
                           comm = edge_tts.Communicate(text, voice)
@@ -68,17 +66,28 @@ jobs:
                       if os.path.exists(out_path) and os.path.getsize(out_path) > 100:
                           return True
                   except Exception as e:
-                      if attempt == 3:
-                          print(f'FAILED {out_path} ({text}): {e}')
-                          return False
+                      if attempt == attempts - 1:
+                          print(f'RETRY_NEEDED {out_path} ({text}): {e}')
                       await asyncio.sleep(1.5 * (attempt + 1))
               return False
 
           async def main():
-              results = await asyncio.gather(*(gen_one(t, v, p) for t, v, p in tasks_spec))
-              ok = sum(1 for r in results if r)
-              print(f'Generated {ok}/{len(tasks_spec)} audio files')
-              if ok < len(tasks_spec):
+              sem1 = asyncio.Semaphore(5)
+              results = await asyncio.gather(*(gen_one(sem1, t, v, p, 4) for t, v, p in tasks_spec))
+              failed = [spec for spec, ok in zip(tasks_spec, results) if not ok]
+
+              if failed:
+                  print(f'Pass 2 sequential retry for {len(failed)} files...')
+                  await asyncio.sleep(5)
+                  sem_seq = asyncio.Semaphore(1)
+                  for t, v, p in failed:
+                      ok = await gen_one(sem_seq, t, v, p, 6)
+                      if not ok:
+                          print(f'PERMANENT_FAIL {p} ({t})')
+
+              total_ok = sum(1 for _, _, p in tasks_spec if os.path.exists(p) and os.path.getsize(p) > 100)
+              print(f'Generated {total_ok}/{len(tasks_spec)} audio files')
+              if total_ok < len(tasks_spec):
                   raise SystemExit(1)
 
           asyncio.run(main())
