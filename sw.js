@@ -1,5 +1,6 @@
-const CACHE_NAME = 'smartvocab-v6';
+const CACHE_NAME = 'smartvocab-v7';
 const FONT_CACHE_NAME = 'smartvocab-fonts-v1';
+const AUDIO_CACHE_NAME = 'smartvocab-audio-v1';
 const GOOGLE_FONTS_CSS_URL = 'https://fonts.googleapis.com/css2?family=Andika:wght@400;700&family=Mali:wght@400;600;700&family=Prompt:wght@400;600;700&family=Sarabun:wght@400;600;700;800&display=swap';
 
 const CORE_ASSETS = [
@@ -54,7 +55,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== CACHE_NAME && k !== FONT_CACHE_NAME)
+          .filter((k) => k !== CACHE_NAME && k !== FONT_CACHE_NAME && k !== AUDIO_CACHE_NAME)
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -65,7 +66,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
 
-  // Cache-first + background refresh for Google Fonts stylesheets & font files
+  // Cache-first + background refresh for Google Fonts
   if (isFontOrigin(url.origin)) {
     event.respondWith(
       caches.open(FONT_CACHE_NAME).then(async (cache) => {
@@ -92,7 +93,23 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin !== location.origin) return;
 
-  // Network-first with cache fallback for same-origin app assets
+  // Cache-first on demand for pre-generated MP3 audio files
+  if (url.pathname.includes('/audio/') && url.pathname.endsWith('.mp3')) {
+    event.respondWith(
+      caches.open(AUDIO_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(event.request);
+        if (cached) return cached;
+        const res = await fetch(event.request);
+        if (res && res.status === 200) {
+          await cache.put(event.request, res.clone());
+        }
+        return res;
+      })
+    );
+    return;
+  }
+
+  // Network-first with cache fallback for core app files
   event.respondWith(
     fetch(event.request)
       .then((res) => {

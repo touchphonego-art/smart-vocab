@@ -8,6 +8,12 @@ let activeWords = [];
 let activeTab = 'dictation';
 let speechRate = 1.0;
 let autoSpeak = true;
+let repeatSpeak = false;
+let speakMeaning = false;
+let activeSpeakSession = 0;
+let playbackStepTimer = null;
+const mp3Audio = typeof Audio !== 'undefined' ? new Audio() : null;
+if (mp3Audio) mp3Audio.preload = 'auto';
 let dictationInputMode = 'pen'; // 'pen' | 'keyboard'
 
 // Mode-specific state
@@ -796,7 +802,7 @@ function populateVoiceSelect() {
   const frag = document.createDocumentFragment();
   const autoOpt = document.createElement('option');
   autoOpt.value = 'auto';
-  autoOpt.textContent = `🎙️ เสียง: อัตโนมัติ (${voiceGender === 'male' ? 'ผู้ชาย' : 'ผู้หญิง'})`;
+  autoOpt.textContent = `🎙️ เสียง AI ชัดธรรมชาติ (${voiceGender === 'male' ? 'ผู้ชาย' : 'ผู้หญิง'})`;
   frag.appendChild(autoOpt);
 
   langVoices.forEach(v => {
@@ -905,21 +911,118 @@ function resolveVoiceAndPitch(lang) {
   return { voice, pitch };
 }
 
-function speakText(text, lang) {
-  if (!('speechSynthesis' in window)) {
-    alert('เบราว์เซอร์ของคุณยังไม่รองรับระบบอ่านออกเสียง');
-    return;
+function stopAllSpeech() {
+  activeSpeakSession++;
+  clearTimeout(playbackStepTimer);
+  if (mp3Audio) {
+    mp3Audio.onended = null;
+    mp3Audio.onerror = null;
+    mp3Audio.pause();
+    try { mp3Audio.currentTime = 0; } catch (_) {}
   }
-  window.speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = speechRate;
-  utterance.lang = lang === 'en' ? 'en-US' : 'th-TH';
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
 
-  const { voice, pitch } = resolveVoiceAndPitch(lang);
-  if (voice) utterance.voice = voice;
-  utterance.pitch = pitch;
+function waitSpeechDelay(ms, sessionId) {
+  return new Promise((resolve) => {
+    if (sessionId !== activeSpeakSession) return resolve();
+    playbackStepTimer = setTimeout(resolve, ms);
+  });
+}
 
-  window.speechSynthesis.speak(utterance);
+function playMp3Once(url, rate, sessionId) {
+  return new Promise((resolve) => {
+    if (!mp3Audio || sessionId !== activeSpeakSession) return resolve(false);
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      mp3Audio.onended = null;
+      mp3Audio.onerror = null;
+      resolve(ok);
+    };
+    mp3Audio.onended = () => finish(true);
+    mp3Audio.onerror = () => finish(false);
+    try {
+      mp3Audio.src = url;
+      mp3Audio.playbackRate = rate;
+      mp3Audio.preservesPitch = true;
+      const p = mp3Audio.play();
+      if (p && typeof p.then === 'function') {
+        p.catch(() => finish(false));
+      }
+    } catch (_) {
+      finish(false);
+    }
+  });
+}
+
+function playWebSpeechOnce(text, lang, rate, sessionId) {
+  return new Promise((resolve) => {
+    if (sessionId !== activeSpeakSession || !('speechSynthesis' in window)) return resolve();
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = rate;
+      utterance.lang = lang === 'en' ? 'en-US' : 'th-TH';
+
+      const { voice, pitch } = resolveVoiceAndPitch(lang);
+      if (voice) utterance.voice = voice;
+      utterance.pitch = pitch;
+
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
+        resolve();
+      };
+      const safetyTimer = setTimeout(finish, 8000);
+      utterance.onend = finish;
+      utterance.onerror = finish;
+      window.speechSynthesis.speak(utterance);
+    } catch (_) {
+      resolve();
+    }
+  });
+}
+
+async function playSingleUtterance(text, lang, rate, wordObj, sessionId) {
+  if (sessionId !== activeSpeakSession || !text) return;
+  const isBuiltIn = currentCategory && !String(currentCategory.id).startsWith('custom_');
+  if (wordObj && wordObj.id !== undefined && isBuiltIn && selectedVoiceURI === 'auto') {
+    const mp3Url = `audio/${currentCategory.id}/${wordObj.id}_${voiceGender}.mp3`;
+    const played = await playMp3Once(mp3Url, rate, sessionId);
+    if (played || sessionId !== activeSpeakSession) return;
+  }
+  await playWebSpeechOnce(text, lang, rate, sessionId);
+}
+
+async function speakText(text, lang, options = {}) {
+  if (!text) return;
+  stopAllSpeech();
+  const mySession = activeSpeakSession;
+  const wordObj = options.item || null;
+  const meaningText = options.meaning || null;
+
+  await playSingleUtterance(text, lang, speechRate, wordObj, mySession);
+  if (mySession !== activeSpeakSession) return;
+
+  if (repeatSpeak) {
+    await waitSpeechDelay(360, mySession);
+    if (mySession !== activeSpeakSession) return;
+    const slowRate = Math.min(0.8, Math.max(0.65, speechRate * 0.72));
+    await playSingleUtterance(text, lang, slowRate, wordObj, mySession);
+    if (mySession !== activeSpeakSession) return;
+  }
+
+  if (speakMeaning && meaningText) {
+    await waitSpeechDelay(340, mySession);
+    if (mySession !== activeSpeakSession) return;
+    await playSingleUtterance(meaningText, 'th', speechRate, null, mySession);
+  }
 }
 
 function scheduleSpeak(fn, delay = 250) {
@@ -932,6 +1035,46 @@ function toggleSpeechSpeed() {
   else if (speechRate === 0.75) speechRate = 1.25;
   else speechRate = 1.0;
   document.getElementById('speed-label').textContent = `${speechRate}x`;
+  AudioEngine.click();
+}
+
+function updateRepeatAndMeaningUI() {
+  const rBtn = document.getElementById('repeat-speak-btn');
+  const rLabel = document.getElementById('repeat-speak-label');
+  if (rBtn && rLabel) {
+    rLabel.textContent = repeatSpeak ? 'เปิด' : 'ปิด';
+    rBtn.classList.toggle('bg-indigo-50', repeatSpeak);
+    rBtn.classList.toggle('text-indigo-700', repeatSpeak);
+    rBtn.classList.toggle('border-indigo-200', repeatSpeak);
+    rBtn.classList.toggle('bg-slate-50', !repeatSpeak);
+    rBtn.classList.toggle('text-slate-700', !repeatSpeak);
+    rBtn.classList.toggle('border-slate-200', !repeatSpeak);
+  }
+
+  const mBtn = document.getElementById('meaning-speak-btn');
+  const mLabel = document.getElementById('meaning-speak-label');
+  if (mBtn && mLabel) {
+    mLabel.textContent = speakMeaning ? 'เปิด' : 'ปิด';
+    mBtn.classList.toggle('bg-emerald-50', speakMeaning);
+    mBtn.classList.toggle('text-emerald-700', speakMeaning);
+    mBtn.classList.toggle('border-emerald-200', speakMeaning);
+    mBtn.classList.toggle('bg-slate-50', !speakMeaning);
+    mBtn.classList.toggle('text-slate-700', !speakMeaning);
+    mBtn.classList.toggle('border-slate-200', !speakMeaning);
+  }
+}
+
+function toggleRepeatSpeak() {
+  repeatSpeak = !repeatSpeak;
+  try { localStorage.setItem('smartvocab_repeat_speak', repeatSpeak ? '1' : '0'); } catch (_) {}
+  updateRepeatAndMeaningUI();
+  AudioEngine.click();
+}
+
+function toggleSpeakMeaning() {
+  speakMeaning = !speakMeaning;
+  try { localStorage.setItem('smartvocab_speak_meaning', speakMeaning ? '1' : '0'); } catch (_) {}
+  updateRepeatAndMeaningUI();
   AudioEngine.click();
 }
 
@@ -985,10 +1128,13 @@ window.addEventListener('DOMContentLoaded', () => {
     const savedUri = localStorage.getItem('smartvocab_voice_uri');
     if (savedGender === 'male' || savedGender === 'female') voiceGender = savedGender;
     if (savedUri) selectedVoiceURI = savedUri;
+    repeatSpeak = localStorage.getItem('smartvocab_repeat_speak') === '1';
+    speakMeaning = localStorage.getItem('smartvocab_speak_meaning') === '1';
   } catch (_) {
     applyFont('sarabun', false);
   }
   updateVoiceGenderUI();
+  updateRepeatAndMeaningUI();
 
   if ('speechSynthesis' in window) {
     refreshVoiceCache();
@@ -1306,6 +1452,7 @@ function applyFilters() {
 function switchTab(tab) {
   clearTimeout(dictationAdvanceTimer);
   clearTimeout(speakTimer);
+  stopAllSpeech();
   activeTab = tab;
   AudioEngine.click();
 
@@ -1450,7 +1597,10 @@ function loadDictationQuestion() {
 
 function speakCurrentDictation() {
   if (!currentDictationWord) return;
-  speakText(currentDictationWord.word, currentCategory.lang);
+  speakText(currentDictationWord.word, currentCategory.lang, {
+    item: currentDictationWord,
+    meaning: currentDictationWord.meaning
+  });
 }
 
 function showDictationDropdown() {
@@ -1718,7 +1868,11 @@ function flipCard() {
 
 function speakCurrentCard() {
   if (!activeWords[cardIndex]) return;
-  speakText(activeWords[cardIndex].word, currentCategory.lang);
+  const item = activeWords[cardIndex];
+  speakText(item.word, currentCategory.lang, {
+    item,
+    meaning: item.meaning
+  });
 }
 
 function nextCard() {
@@ -1863,7 +2017,7 @@ function loadQuizQuestion() {
 
 function speakQuizWord() {
   if (!currentQuizWord) return;
-  speakText(currentQuizWord.word, currentCategory.lang);
+  speakText(currentQuizWord.word, currentCategory.lang, { item: currentQuizWord });
 }
 
 function selectQuizAnswer(chosenOpt, chosenBtn) {
@@ -2000,7 +2154,7 @@ function renderConnectBoard() {
     speakBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
     speakBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      speakText(item.word, currentCategory.lang);
+      speakText(item.word, currentCategory.lang, { item });
     });
 
     node.addEventListener('pointerdown', (e) => onConnectPointerDown(e, 'left', item.id));
@@ -2579,7 +2733,7 @@ function renderPictureQuiz() {
 
     const speakBtn = card.querySelector('.pic-speak-btn');
     if (speakBtn) {
-      speakBtn.addEventListener('click', () => speakText(item.word, currentCategory.lang));
+      speakBtn.addEventListener('click', () => speakText(item.word, currentCategory.lang, { item, meaning: item.meaning }));
     }
 
     gridFrag.appendChild(card);
@@ -2624,7 +2778,7 @@ function onPictureSlotClick(slotIdx) {
 
 function onSelectWordBankChip(chip) {
   if (pictureChecked) return;
-  if (autoSpeak) speakText(chip.word, currentCategory.lang);
+  if (autoSpeak) speakText(chip.word, currentCategory.lang, { item: chip });
   else AudioEngine.click();
 
   let targetSlot = pictureFocusedSlot;
@@ -2704,8 +2858,8 @@ function startMatchingGame() {
 
   const cards = [];
   pool.forEach(item => {
-    cards.push({ id: item.id, type: 'word', text: item.word, lang: currentCategory.lang });
-    cards.push({ id: item.id, type: 'meaning', text: item.meaning, lang: 'th' });
+    cards.push({ id: item.id, type: 'word', text: item.word, lang: currentCategory.lang, item });
+    cards.push({ id: item.id, type: 'meaning', text: item.meaning, lang: 'th', item: null });
   });
   matchingCards = shuffleArray(cards);
 
@@ -2730,7 +2884,7 @@ function onSelectMatchingTile(card, element) {
 
   AudioEngine.click();
   if (card.type === 'word') {
-    speakText(card.text, card.lang);
+    speakText(card.text, card.lang, { item: card.item });
   }
 
   element.classList.add('selected', 'border-amber-500', 'bg-amber-50', 'text-amber-900');
@@ -2805,7 +2959,7 @@ function renderTable() {
         </button>
       </td>
     `;
-    tr.querySelector('.table-speak-btn').addEventListener('click', () => speakText(item.word, lang));
+    tr.querySelector('.table-speak-btn').addEventListener('click', () => speakText(item.word, lang, { item, meaning: item.meaning }));
     frag.appendChild(tr);
   }
 

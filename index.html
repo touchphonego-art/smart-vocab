@@ -135,6 +135,14 @@
           ความเร็ว: <span id="speed-label" class="font-bold text-blue-600">1.0x</span>
         </button>
 
+        <button id="repeat-speak-btn" onclick="toggleRepeatSpeak()" class="min-h-[34px] px-2.5 sm:px-3 py-1 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1 transition" title="อ่านซ้ำ 2 รอบ (ปกติ แล้วช้าลงเพื่อให้ฟังชัด)">
+          <span>🔁 อ่าน 2 รอบ:</span> <span id="repeat-speak-label" class="font-bold">ปิด</span>
+        </button>
+
+        <button id="meaning-speak-btn" onclick="toggleSpeakMeaning()" class="min-h-[34px] px-2.5 sm:px-3 py-1 text-xs font-medium rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-1 transition" title="อ่านความหมายภาษาไทยตามหลังคำศัพท์ (ในโหมดเขียนตามคำบอก, บัตรคำ และตาราง)">
+          <span>💬 อ่านคำแปล:</span> <span id="meaning-speak-label" class="font-bold">ปิด</span>
+        </button>
+
         <button id="auto-speak-btn" onclick="toggleAutoSpeak()" class="min-h-[34px] px-2.5 sm:px-3 py-1 text-xs font-medium rounded-xl border border-slate-200 bg-blue-50 text-blue-700 flex items-center gap-1.5 transition">
           <svg class="w-3.5 h-3.5"><use href="#i-volume-2"/></svg>
           เสียงอัตโนมัติ: <span id="auto-speak-label" class="font-bold">เปิด</span>
